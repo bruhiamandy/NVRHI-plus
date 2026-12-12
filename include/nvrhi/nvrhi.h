@@ -65,7 +65,7 @@ namespace nvrhi
 {
     // Version of the public API provided by NVRHI.
     // Increment this when any changes to the API are made.
-    static constexpr uint32_t c_HeaderVersion = 30;
+    static constexpr uint32_t c_HeaderVersion = 31;
 
     // Verifies that the version of the implementation matches the version of the header.
     // Returns true if they match. Use this when initializing apps using NVRHI as a shared library.
@@ -155,7 +155,8 @@ namespace nvrhi
     {
         D3D11 = 0,
         D3D12 = 1,
-        VULKAN = 2
+        VULKAN = 2,
+        WEBGPU = 3
     };
 
     enum class Format : uint8_t

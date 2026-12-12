@@ -19,4 +19,23 @@
 # FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 # DEALINGS IN THE SOFTWARE.
 
+if(@NVRHI_WITH_WEBGPU@ AND NOT TARGET nvrhi_webgpu_native)
+    if(NOT NVRHI_WEBGPU_NATIVE_PATH OR
+        NOT EXISTS "${NVRHI_WEBGPU_NATIVE_PATH}/include/webgpu/webgpu.h" OR
+        NOT EXISTS "${NVRHI_WEBGPU_NATIVE_PATH}/lib/@nvrhi_webgpu_runtime_name@" OR
+        (WIN32 AND NOT EXISTS "${NVRHI_WEBGPU_NATIVE_PATH}/lib/@nvrhi_webgpu_implib_name@"))
+        set(nvrhi_FOUND FALSE)
+        set(nvrhi_NOT_FOUND_MESSAGE "Set NVRHI_WEBGPU_NATIVE_PATH to the extracted wgpu-native @NVRHI_WEBGPU_NATIVE_VERSION@ package.")
+        return()
+    endif()
+    add_library(nvrhi_webgpu_native SHARED IMPORTED)
+    set_target_properties(nvrhi_webgpu_native PROPERTIES
+        IMPORTED_LOCATION "${NVRHI_WEBGPU_NATIVE_PATH}/lib/@nvrhi_webgpu_runtime_name@"
+        INTERFACE_INCLUDE_DIRECTORIES "${NVRHI_WEBGPU_NATIVE_PATH}/include")
+    if(WIN32)
+        set_property(TARGET nvrhi_webgpu_native PROPERTY
+            IMPORTED_IMPLIB "${NVRHI_WEBGPU_NATIVE_PATH}/lib/@nvrhi_webgpu_implib_name@")
+    endif()
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/nvrhiTargets.cmake")

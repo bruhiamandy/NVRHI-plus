@@ -16,6 +16,17 @@ if(NVRHI_WITH_VULKAN)
     target_compile_definitions(nvrhi_memory_queries PRIVATE TEST_VULKAN=1)
     add_test(NAME memory_queries_vulkan COMMAND nvrhi_memory_queries vulkan)
 endif()
+if(NVRHI_WITH_WEBGPU)
+    target_link_libraries(nvrhi_memory_queries PRIVATE ${nvrhi_webgpu_target})
+    target_compile_definitions(nvrhi_memory_queries PRIVATE TEST_WEBGPU=1)
+    add_test(NAME memory_queries_webgpu COMMAND nvrhi_memory_queries webgpu)
+    if(WIN32)
+        add_custom_command(TARGET nvrhi_memory_queries POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:nvrhi_webgpu_native>" "$<TARGET_FILE_DIR:nvrhi_memory_queries>"
+            VERBATIM)
+    endif()
+endif()
 if(NVRHI_WITH_VALIDATION)
     target_compile_definitions(nvrhi_memory_queries PRIVATE TEST_VALIDATION=1)
 endif()

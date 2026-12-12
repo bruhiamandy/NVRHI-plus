@@ -36,6 +36,7 @@ cmake_dependent_option(NVRHI_INSTALL_EXPORTS "Install CMake exports" OFF "NVRHI_
 
 option(NVRHI_WITH_VALIDATION "Build NVRHI the validation layer" ON)
 option(NVRHI_WITH_VULKAN "Build the NVRHI Vulkan backend" ON)
+option(NVRHI_WITH_WEBGPU "Build the NVRHI WebGPU backend" OFF)
 option(NVRHI_WITH_RTXMU "Use RTXMU for acceleration structure management" OFF)
 option(NVRHI_WITH_AFTERMATH "Include Aftermath support (requires NSight Aftermath SDK)" OFF)
 
@@ -172,6 +173,65 @@ if(NVRHI_WITH_DX12)
     endif()
 endif()
 
+if(NVRHI_WITH_WEBGPU)
+    set(NVRHI_WEBGPU_NATIVE_PATH "" CACHE PATH "Path to an extracted wgpu-native release")
+    set(NVRHI_WEBGPU_NATIVE_VERSION "v29.0.1.1")
+
+    if(WIN32)
+        set(nvrhi_webgpu_platform windows)
+        set(nvrhi_webgpu_package_suffix -msvc)
+        set(nvrhi_webgpu_runtime_name wgpu_native.dll)
+        set(nvrhi_webgpu_implib_name wgpu_native.dll.lib)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(nvrhi_webgpu_platform linux)
+        set(nvrhi_webgpu_runtime_name libwgpu_native.so)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        set(nvrhi_webgpu_platform macos)
+        set(nvrhi_webgpu_runtime_name libwgpu_native.dylib)
+    else()
+        message(FATAL_ERROR "NVRHI WebGPU supports wgpu-native release packages on Windows, Linux and macOS.")
+    endif()
+
+    if(NVRHI_WEBGPU_NATIVE_PATH)
+        set(nvrhi_webgpu_path "${NVRHI_WEBGPU_NATIVE_PATH}")
+    else()
+        include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/NvrhiTargetArch.cmake")
+        if(NVRHI_TARGET_ARCH STREQUAL "arm64")
+            set(nvrhi_webgpu_arch aarch64)
+        elseif(NVRHI_TARGET_ARCH STREQUAL "x64")
+            set(nvrhi_webgpu_arch x86_64)
+        elseif(WIN32 AND NVRHI_TARGET_ARCH STREQUAL "x86")
+            set(nvrhi_webgpu_arch i686)
+        else()
+            message(FATAL_ERROR "No wgpu-native release package for ${nvrhi_webgpu_platform} ${NVRHI_TARGET_ARCH}. Set NVRHI_WEBGPU_NATIVE_PATH to a compatible package.")
+        endif()
+        set(nvrhi_webgpu_package "wgpu-${nvrhi_webgpu_platform}-${nvrhi_webgpu_arch}${nvrhi_webgpu_package_suffix}-release.zip")
+        include(FetchContent)
+        if(POLICY CMP0135)
+            cmake_policy(SET CMP0135 NEW)
+        endif()
+        FetchContent_Declare(nvrhi_wgpu_native
+            URL "https://github.com/gfx-rs/wgpu-native/releases/download/${NVRHI_WEBGPU_NATIVE_VERSION}/${nvrhi_webgpu_package}")
+        FetchContent_MakeAvailable(nvrhi_wgpu_native)
+        set(nvrhi_webgpu_path "${nvrhi_wgpu_native_SOURCE_DIR}")
+    endif()
+
+    if(NOT EXISTS "${nvrhi_webgpu_path}/include/webgpu/wgpu.h" OR
+        NOT EXISTS "${nvrhi_webgpu_path}/lib/${nvrhi_webgpu_runtime_name}" OR
+        (WIN32 AND NOT EXISTS "${nvrhi_webgpu_path}/lib/${nvrhi_webgpu_implib_name}"))
+        message(FATAL_ERROR "Invalid wgpu-native release at ${nvrhi_webgpu_path}. Set NVRHI_WEBGPU_NATIVE_PATH to the extracted package root.")
+    endif()
+
+    add_library(nvrhi_webgpu_native SHARED IMPORTED)
+    set_target_properties(nvrhi_webgpu_native PROPERTIES
+        IMPORTED_LOCATION "${nvrhi_webgpu_path}/lib/${nvrhi_webgpu_runtime_name}"
+        INTERFACE_INCLUDE_DIRECTORIES "${nvrhi_webgpu_path}/include")
+    if(WIN32)
+        set_property(TARGET nvrhi_webgpu_native PROPERTY
+            IMPORTED_IMPLIB "${nvrhi_webgpu_path}/lib/${nvrhi_webgpu_implib_name}")
+    endif()
+endif()
+
 if (NVRHI_WITH_RTXMU)
     get_target_property(RTXMU_VULKAN_INCLUDE_DIR ${nvrhi_vulkan_headers_target} INTERFACE_INCLUDE_DIRECTORIES)
     
@@ -302,6 +362,14 @@ set(src_vk
     src/vulkan/vulkan-texture.cpp
     src/vulkan/vulkan-upload.cpp
     src/vulkan/vulkan-backend.h)
+
+set(src_webgpu
+    include/nvrhi/webgpu.h
+    src/webgpu/webgpu-backend.h
+    src/webgpu/webgpu-device.cpp
+    src/webgpu/webgpu-pipeline.cpp
+    src/webgpu/webgpu-commandlist.cpp
+    src/webgpu/webgpu-transfer.cpp)
 
 # NVRHI interface and common implementation functions
 
@@ -449,9 +517,22 @@ if (NVRHI_WITH_VULKAN)
     target_compile_definitions(${nvrhi_vulkan_target} PRIVATE NVRHI_WITH_AFTERMATH=$<BOOL:${NVRHI_WITH_AFTERMATH}>)
 endif()
 
+if (NVRHI_WITH_WEBGPU)
+    if (NVRHI_BUILD_SHARED)
+        set(nvrhi_webgpu_target nvrhi)
+        target_sources(nvrhi PRIVATE ${src_webgpu})
+    else()
+        set(nvrhi_webgpu_target nvrhi_webgpu)
+        add_library(nvrhi_webgpu STATIC ${src_webgpu})
+        set_target_properties(nvrhi_webgpu PROPERTIES FOLDER "NVRHI")
+        target_link_libraries(nvrhi_webgpu PUBLIC nvrhi)
+    endif()
+    target_link_libraries(${nvrhi_webgpu_target} PUBLIC nvrhi_webgpu_native)
+endif()
+
 # NVRHI_D3D12_WITH_DXRCLUSTER selects the d3d12.h that nvrhi/d3d12.h includes, so every nvrhi
 # library and every consumer has to be compiled with the same value.
-set(_nvrhi_targets nvrhi ${nvrhi_d3d11_target} ${nvrhi_d3d12_target} ${nvrhi_vulkan_target})
+set(_nvrhi_targets nvrhi ${nvrhi_d3d11_target} ${nvrhi_d3d12_target} ${nvrhi_vulkan_target} ${nvrhi_webgpu_target})
 list(REMOVE_DUPLICATES _nvrhi_targets)
 foreach(_nvrhi_target IN LISTS _nvrhi_targets)
     target_compile_definitions(${_nvrhi_target} PUBLIC NVRHI_D3D12_WITH_DXRCLUSTER=$<BOOL:${NVRHI_D3D12_WITH_DXRCLUSTER}>)
@@ -484,6 +565,10 @@ if (NVRHI_INSTALL)
 
         if (NVRHI_WITH_VULKAN)
             install(TARGETS ${nvrhi_vulkan_target} DESTINATION "lib" EXPORT "nvrhiTargets")
+        endif()
+
+        if (NVRHI_WITH_WEBGPU)
+            install(TARGETS ${nvrhi_webgpu_target} DESTINATION "lib" EXPORT "nvrhiTargets")
         endif()
     endif()
 

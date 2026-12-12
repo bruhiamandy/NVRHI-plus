@@ -1,6 +1,7 @@
 // Exercises optional queries and validation on real backends without windows.
 #include <nvrhi/nvrhi.h>
 #include <nvrhi/validation.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <cinttypes>
@@ -19,6 +20,10 @@
 #endif
 #if TEST_D3D11 || TEST_D3D12
 #include <wrl/client.h>
+#endif
+#if TEST_WEBGPU
+#include <nvrhi/webgpu.h>
+#include <webgpu/webgpu.h>
 #endif
 #if TEST_VULKAN
 #define VK_NO_PROTOTYPES
@@ -173,7 +178,8 @@ static void runQueries(nvrhi::IDevice* device)
     check(requirements.size == 123 && requirements.alignment == 456, "unsupported resource preserves output");
     std::printf("Default and non-memory resource: unavailable, preserved=(%" PRIu64 ",%" PRIu64 ")\n",
         requirements.size, requirements.alignment);
-    const bool memoryRequirementsSupported = device->getGraphicsAPI() != nvrhi::GraphicsAPI::D3D11;
+    const auto api = device->getGraphicsAPI();
+    const bool memoryRequirementsSupported = api == nvrhi::GraphicsAPI::D3D12 || api == nvrhi::GraphicsAPI::VULKAN;
     for (uint64_t size : {1024ull, 131072ull})
     {
         auto buffer = device->createBuffer(nvrhi::BufferDesc().setByteSize(size));
@@ -181,8 +187,8 @@ static void runQueries(nvrhi::IDevice* device)
         nvrhi::IResource* base = buffer;
         if (!memoryRequirementsSupported)
         {
-            check(!base->queryMemoryRequirements(requirements), "D3D11 buffer requirements are unavailable");
-            check(requirements.size == 123 && requirements.alignment == 456, "D3D11 buffer query preserves output");
+            check(!base->queryMemoryRequirements(requirements), "buffer requirements are unavailable");
+            check(requirements.size == 123 && requirements.alignment == 456, "unavailable buffer query preserves output");
             continue;
         }
 
@@ -209,9 +215,9 @@ static void runQueries(nvrhi::IDevice* device)
     else
     {
         auto texture = device->createTexture(nvrhi::TextureDesc().setWidth(4).setHeight(4).setFormat(nvrhi::Format::RGBA8_UNORM));
-        check(texture && !texture->queryMemoryRequirements(requirements), "D3D11 texture requirements are unavailable");
-        check(requirements.size == 123 && requirements.alignment == 456, "D3D11 texture query preserves output");
-        check(!device->queryFeatureSupport(nvrhi::Feature::VirtualResources), "D3D11 reports no virtual resources");
+        check(texture && !texture->queryMemoryRequirements(requirements), "texture requirements are unavailable");
+        check(requirements.size == 123 && requirements.alignment == 456, "unavailable texture query preserves output");
+        check(!device->queryFeatureSupport(nvrhi::Feature::VirtualResources), "backend reports no virtual resources");
     }
 
     if (device->getGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN)
@@ -500,11 +506,150 @@ static void runDevice(nvrhi::IDevice* device, Messages& messages)
     check(messages.errors == 0, "no validation/backend errors");
 }
 
+#if TEST_WEBGPU
+static nvrhi::ShaderHandle createWgslShader(nvrhi::IDevice* device, nvrhi::ShaderType type, const char* source)
+{
+    auto shader = device->createShader(nvrhi::ShaderDesc().setShaderType(type), source, std::strlen(source));
+    check(shader != nullptr, "create WGSL shader");
+    return shader;
+}
+
+static void runWebGpuWork(nvrhi::IDevice* device)
+{
+    const uint32_t input = 37;
+    auto buffer = device->createBuffer(nvrhi::BufferDesc().setByteSize(sizeof(input))
+        .setCanHaveRawViews(true).setCanHaveUAVs(true));
+    auto readback = device->createBuffer(nvrhi::BufferDesc().setByteSize(sizeof(input)).setCpuAccess(nvrhi::CpuAccessMode::Read));
+    auto layout = device->createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::Compute)
+        .addItem(nvrhi::BindingLayoutItem::RawBuffer_UAV(0)));
+    check(buffer && readback && layout, "create WebGPU compute resources");
+
+    auto computeShader = createWgslShader(device, nvrhi::ShaderType::Compute, R"(
+        @group(0) @binding(384) var<storage, read_write> data: array<u32>;
+        @compute @workgroup_size(1) fn main() {
+            data[0] += 5u;
+        }
+    )");
+    auto compute = device->createComputePipeline(nvrhi::ComputePipelineDesc()
+        .setComputeShader(computeShader).addBindingLayout(layout));
+    auto set = device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::RawBuffer_UAV(0, buffer)), layout);
+    check(compute && set, "create WebGPU compute pipeline and binding set");
+
+    auto colorDesc = nvrhi::TextureDesc().setWidth(4).setHeight(4).setFormat(nvrhi::Format::RGBA8_UNORM).setIsRenderTarget(true);
+    auto color = device->createTexture(colorDesc);
+    auto staging = device->createStagingTexture(colorDesc, nvrhi::CpuAccessMode::Read);
+    check(color && staging, "create WebGPU render target and staging texture");
+    auto framebuffer = device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(color));
+    check(framebuffer != nullptr, "create WebGPU framebuffer");
+    auto vertex = createWgslShader(device, nvrhi::ShaderType::Vertex, R"(
+        @vertex fn main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+            let positions = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return vec4f(positions[index], 0, 1);
+        }
+    )");
+    auto pixel = createWgslShader(device, nvrhi::ShaderType::Pixel, R"(
+        @fragment fn main() -> @location(0) vec4f {
+            return vec4f(1, 0, 0, 1);
+        }
+    )");
+    const auto renderState = nvrhi::RenderState()
+        .setRasterState(nvrhi::RasterState().setCullMode(nvrhi::RasterCullMode::None).setScissorEnable(true))
+        .setDepthStencilState(nvrhi::DepthStencilState().setDepthTestEnable(false).setDepthWriteEnable(false));
+    auto graphics = device->createGraphicsPipeline(nvrhi::GraphicsPipelineDesc()
+        .setVertexShader(vertex).setPixelShader(pixel).setRenderState(renderState), framebuffer->getFramebufferInfo());
+    auto commands = device->createCommandList();
+    auto event = device->createEventQuery();
+    check(graphics && commands && event, "create WebGPU draw and submission objects");
+
+    commands->open();
+    commands->writeBuffer(buffer, &input, sizeof(input));
+    commands->setComputeState(nvrhi::ComputeState().setPipeline(compute).addBindingSet(set));
+    commands->dispatch(1);
+    commands->copyBuffer(readback, 0, buffer, 0, sizeof(input));
+    const uint32_t green = 0xff00ff00;
+    uint32_t initialPixels[16];
+    std::fill(std::begin(initialPixels), std::end(initialPixels), green);
+    commands->writeTexture(color, 0, 0, initialPixels, 16);
+    commands->setGraphicsState(nvrhi::GraphicsState().setPipeline(graphics).setFramebuffer(framebuffer)
+        .setViewport(nvrhi::ViewportState().addViewport(nvrhi::Viewport(4.f, 4.f)).addScissorRect(nvrhi::Rect(2, 2))));
+    commands->draw(nvrhi::DrawArguments().setVertexCount(3));
+    const nvrhi::TextureSlice slice;
+    commands->copyTexture(staging, slice, color, slice);
+    commands->close();
+    check(device->executeCommandList(commands) != 0, "submit WebGPU command list");
+    device->setEventQuery(event, nvrhi::CommandQueue::Graphics);
+    device->waitEventQuery(event);
+    check(device->pollEventQuery(event), "WebGPU event query signals");
+    const auto* data = static_cast<const uint32_t*>(device->mapBuffer(readback, nvrhi::CpuAccessMode::Read));
+    check(data && *data == 42, "WebGPU compute buffer readback");
+    device->unmapBuffer(readback);
+    size_t rowPitch = 0;
+    const auto* pixels = static_cast<const uint8_t*>(device->mapStagingTexture(staging, slice, nvrhi::CpuAccessMode::Read, &rowPitch));
+    const uint8_t red[] = {255, 0, 0, 255};
+    check(pixels && rowPitch >= 16 && std::memcmp(pixels + rowPitch + 4, red, sizeof(red)) == 0 &&
+        std::memcmp(pixels + 3 * rowPitch + 12, &green, sizeof(green)) == 0,
+        "WebGPU graphics texture readback");
+    device->unmapStagingTexture(staging);
+    device->runGarbageCollection();
+}
+
+static void runWebGpuBackend(Messages& messages)
+{
+    WGPUInstance instance = wgpuCreateInstance(nullptr);
+    check(instance != nullptr, "WebGPU instance");
+    WGPUAdapter adapter = nullptr;
+    WGPURequestAdapterCallbackInfo adapterCallback = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+    adapterCallback.mode = WGPUCallbackMode_AllowSpontaneous;
+    adapterCallback.userdata1 = &adapter;
+    adapterCallback.callback = [](WGPURequestAdapterStatus status, WGPUAdapter result, WGPUStringView, void* context, void*) {
+        if (status == WGPURequestAdapterStatus_Success)
+            *static_cast<WGPUAdapter*>(context) = result;
+    };
+    wgpuInstanceRequestAdapter(instance, nullptr, adapterCallback);
+    check(adapter != nullptr, "WebGPU adapter");
+
+    WGPUDevice native = nullptr;
+    WGPURequestDeviceCallbackInfo deviceCallback = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
+    deviceCallback.mode = WGPUCallbackMode_AllowSpontaneous;
+    deviceCallback.userdata1 = &native;
+    deviceCallback.callback = [](WGPURequestDeviceStatus status, WGPUDevice result, WGPUStringView, void* context, void*) {
+        if (status == WGPURequestDeviceStatus_Success)
+            *static_cast<WGPUDevice*>(context) = result;
+    };
+    WGPUDeviceDescriptor deviceDesc = WGPU_DEVICE_DESCRIPTOR_INIT;
+    deviceDesc.uncapturedErrorCallbackInfo.userdata1 = &messages;
+    deviceDesc.uncapturedErrorCallbackInfo.callback = [](const WGPUDevice*, WGPUErrorType, WGPUStringView message, void* context, void*) {
+        const auto text = message.data
+            ? std::string(message.data, message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length)
+            : std::string("WebGPU native error");
+        static_cast<Messages*>(context)->message(nvrhi::MessageSeverity::Error, text.c_str());
+    };
+    wgpuAdapterRequestDevice(adapter, &deviceDesc, deviceCallback);
+    check(native != nullptr, "WebGPU native device");
+    {
+        nvrhi::webgpu::DeviceDesc desc;
+        desc.device = native;
+        desc.errorCB = &messages;
+        auto device = nvrhi::webgpu::createDevice(desc);
+        runDevice(device, messages);
+        runWebGpuWork(device);
+#if TEST_VALIDATION
+        runWebGpuWork(nvrhi::validation::createValidationLayer(device));
+#endif
+    }
+    wgpuDeviceRelease(native);
+    wgpuAdapterRelease(adapter);
+    wgpuInstanceRelease(instance);
+    check(messages.errors == 0, "no WebGPU native or wrapper errors");
+    std::printf("WebGPU: WGSL compute, draw, staging readback and event verified\n");
+}
+#endif
+
 int main(int argc, char** argv)
 {
     try
     {
-        check(argc == 2, "specify d3d11, d3d12 or vulkan");
+        check(argc == 2, "specify d3d11, d3d12, vulkan or webgpu");
         const std::string backend = argv[1];
         Messages messages;
 #if TEST_D3D11
@@ -779,6 +924,11 @@ int main(int argc, char** argv)
             dlclose(loader);
 #endif
         }
+        else
+#endif
+#if TEST_WEBGPU
+        if (backend == "webgpu")
+            runWebGpuBackend(messages);
         else
 #endif
             throw std::runtime_error("backend not compiled");

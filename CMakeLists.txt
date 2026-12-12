@@ -22,7 +22,8 @@
 
 cmake_minimum_required(VERSION 3.11)
 
-project(nvrhi VERSION 1.0.0)
+project(nvrhi VERSION 1.1.0)
+set(nvrhi_VERSION_STRING "${nvrhi_VERSION}+plus")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

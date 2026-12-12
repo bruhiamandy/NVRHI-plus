@@ -63,9 +63,11 @@
 
 namespace nvrhi
 {
+    inline constexpr char c_VersionString[] = "1.1.0+plus";
+
     // Version of the public API provided by NVRHI.
     // Increment this when any changes to the API are made.
-    static constexpr uint32_t c_HeaderVersion = 35;
+    static constexpr uint32_t c_HeaderVersion = 36;
 
     // Verifies that the version of the implementation matches the version of the header.
     // Returns true if they match. Use this when initializing apps using NVRHI as a shared library.

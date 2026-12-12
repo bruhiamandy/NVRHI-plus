@@ -852,6 +852,17 @@ int main(int argc, char** argv)
             const bool rayTracing = supportedAccel.accelerationStructure && supported12.bufferDeviceAddress;
             if (!rayTracing)
                 enabledExtensions.clear();
+            const auto extensionsWithoutCalibration = enabledExtensions.size();
+            for (const char* name : { VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME })
+            {
+                if (std::any_of(available.begin(), available.end(), [&](const VkExtensionProperties& extension) {
+                    return std::strcmp(extension.extensionName, name) == 0;
+                }))
+                {
+                    enabledExtensions.push_back(name);
+                    break;
+                }
+            }
             std::printf("Vulkan ray tracing: %s\n", rayTracing ? "enabled" : "unavailable");
             float priority = 1.f;
             VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -907,12 +918,26 @@ int main(int argc, char** argv)
                 runVulkanSubmission(device, native, vkGetDeviceProcAddr, desc.bufferDeviceAddressSupported);
                 check(device->getPipelineCacheData(pipelineCacheData) &&
                     pipelineCacheData.size() >= sizeof(VkPipelineCacheHeaderVersionOne), "export Vulkan pipeline cache");
+                nvrhi::vulkan::CalibratedTimestamps calibration;
+                if (device->getCalibratedTimestamps(calibration))
+                {
+                    check(enabledExtensions.size() > extensionsWithoutCalibration && calibration.deviceTickPeriodNanoseconds > 0.0,
+                        "Vulkan calibrated timestamp units");
+                    check(calibration.hostTimeDomain != VK_TIME_DOMAIN_DEVICE_KHR, "Vulkan host timestamp domain");
+                    std::printf("Vulkan timestamp calibration: GPU=%" PRIu64 " host=%" PRIu64 " deviation=%" PRIu64 " ns\n",
+                        calibration.deviceTicks, calibration.hostTicks, calibration.maxDeviationNanoseconds);
+                }
+                else
+                {
+                    std::printf("Vulkan timestamp calibration: no supported host/device clock pair\n");
+                }
                 std::printf("Vulkan synchronization2 submission: binary and timeline semaphores, GPU readback verified\n");
             }
             {
                 desc.bufferDeviceAddressSupported = false;
                 desc.synchronization2Enabled = false;
                 desc.maintenance4Enabled = false;
+                desc.numDeviceExtensions = extensionsWithoutCalibration;
                 desc.pipelineCacheData = pipelineCacheData.data();
                 desc.pipelineCacheDataSize = pipelineCacheData.size();
                 auto device = nvrhi::vulkan::createDevice(desc);
@@ -921,6 +946,10 @@ int main(int argc, char** argv)
                 std::vector<uint8_t> reexported;
                 check(device->getPipelineCacheData(reexported) && reexported.size() >= sizeof(VkPipelineCacheHeaderVersionOne),
                     "export Vulkan pipeline cache after importing its bytes");
+                nvrhi::vulkan::CalibratedTimestamps calibration;
+                calibration.hostTicks = 123;
+                check(!device->getCalibratedTimestamps(calibration) && calibration.hostTicks == 123,
+                    "undeclared Vulkan timestamp calibration preserves output");
                 std::printf("Vulkan legacy submission: binary and timeline semaphores, GPU readback verified\n");
             }
             check(messages.errors == 0, "no unexpected Vulkan errors");

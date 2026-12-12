@@ -139,6 +139,8 @@ namespace nvrhi::vulkan
 
         struct {
             bool EXT_debug_report = false;
+            bool EXT_calibrated_timestamps = false;
+            bool KHR_calibrated_timestamps = false;
             bool EXT_debug_marker = false;
             bool KHR_acceleration_structure = false;
             bool KHR_buffer_device_address = false;
@@ -1219,6 +1221,7 @@ namespace nvrhi::vulkan
         // vulkan::IDevice implementation
         VkSemaphore getQueueSemaphore(CommandQueue queue) override;
         bool getPipelineCacheData(std::vector<uint8_t>& data) override;
+        bool getCalibratedTimestamps(CalibratedTimestamps& data) override;
         void queueWaitForSemaphore(CommandQueue waitQueue, VkSemaphore semaphore, uint64_t value) override;
         void queueSignalSemaphore(CommandQueue executionQueue, VkSemaphore semaphore, uint64_t value) override;
         uint64_t queueGetCompletedInstance(CommandQueue queue) override;

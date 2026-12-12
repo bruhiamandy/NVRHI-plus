@@ -35,6 +35,15 @@ namespace nvrhi
 
 namespace nvrhi::vulkan
 {
+    struct CalibratedTimestamps
+    {
+        uint64_t deviceTicks = 0;
+        uint64_t hostTicks = 0;
+        uint64_t maxDeviationNanoseconds = 0;
+        double deviceTickPeriodNanoseconds = 0.0;
+        VkTimeDomainKHR hostTimeDomain = VK_TIME_DOMAIN_MAX_ENUM_KHR;
+    };
+
     class IDevice : public nvrhi::IDevice
     {
     public:
@@ -46,6 +55,10 @@ namespace nvrhi::vulkan
 
         // Exports the current driver cache. On failure, leaves data unchanged.
         virtual bool getPipelineCacheData(std::vector<uint8_t>& data) { (void)data; return false; }
+
+        // Captures correlated native clock ticks. The selected host time domain determines the host tick units.
+        // Requires VK_KHR_calibrated_timestamps or VK_EXT_calibrated_timestamps. On failure, leaves data unchanged.
+        virtual bool getCalibratedTimestamps(CalibratedTimestamps& data) { (void)data; return false; }
     };
 
     typedef RefCountPtr<IDevice> DeviceHandle;

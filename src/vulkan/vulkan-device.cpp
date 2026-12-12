@@ -21,6 +21,7 @@
 */
 
 #include "vulkan-backend.h"
+#include <algorithm>
 #include <cstring>
 #include <unordered_map>
 #include <sstream>
@@ -76,6 +77,8 @@ namespace nvrhi::vulkan
 
         // maps Vulkan extension strings into the corresponding boolean flags in Device
         const std::unordered_map<std::string, bool*> extensionStringMap = {
+            { VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, &m_Context.extensions.EXT_calibrated_timestamps },
+            { VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, &m_Context.extensions.KHR_calibrated_timestamps },
             { VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME, &m_Context.extensions.EXT_conservative_rasterization},
             { VK_EXT_DEBUG_MARKER_EXTENSION_NAME, &m_Context.extensions.EXT_debug_marker },
             { VK_EXT_DEBUG_REPORT_EXTENSION_NAME, &m_Context.extensions.EXT_debug_report },
@@ -376,6 +379,52 @@ namespace nvrhi::vulkan
         }
 
         return false;
+    }
+
+    bool Device::getCalibratedTimestamps(CalibratedTimestamps& data)
+    {
+        const bool useKhr = m_Context.extensions.KHR_calibrated_timestamps;
+        if (!useKhr && !m_Context.extensions.EXT_calibrated_timestamps)
+            return false;
+
+        uint32_t count = 0;
+        const auto readDomains = [&](vk::TimeDomainKHR* domains) {
+            return useKhr
+                ? m_Context.physicalDevice.getCalibrateableTimeDomainsKHR(&count, domains)
+                : m_Context.physicalDevice.getCalibrateableTimeDomainsEXT(&count, domains);
+        };
+        if (readDomains(nullptr) != vk::Result::eSuccess || count == 0)
+            return false;
+        std::vector<vk::TimeDomainKHR> domains(count);
+        if (readDomains(domains.data()) != vk::Result::eSuccess)
+            return false;
+        const auto available = [&](vk::TimeDomainKHR domain) {
+            return std::find(domains.begin(), domains.begin() + count, domain) != domains.begin() + count;
+        };
+
+#ifdef _WIN32
+        const auto host = vk::TimeDomainKHR::eQueryPerformanceCounter;
+#else
+        const auto host = available(vk::TimeDomainKHR::eClockMonotonic)
+            ? vk::TimeDomainKHR::eClockMonotonic : vk::TimeDomainKHR::eClockMonotonicRaw;
+#endif
+        if (!available(vk::TimeDomainKHR::eDevice) || !available(host))
+            return false;
+
+        const vk::CalibratedTimestampInfoKHR infos[] = {
+            vk::CalibratedTimestampInfoKHR().setTimeDomain(vk::TimeDomainKHR::eDevice),
+            vk::CalibratedTimestampInfoKHR().setTimeDomain(host)
+        };
+        uint64_t ticks[2] = {};
+        uint64_t deviation = 0;
+        const auto result = useKhr
+            ? m_Context.device.getCalibratedTimestampsKHR(2, infos, ticks, &deviation)
+            : m_Context.device.getCalibratedTimestampsEXT(2, infos, ticks, &deviation);
+        if (result != vk::Result::eSuccess)
+            return false;
+
+        data = { ticks[0], ticks[1], deviation, m_Context.physicalDeviceProperties.limits.timestampPeriod, VkTimeDomainKHR(host) };
+        return true;
     }
 
     GraphicsAPI Device::getGraphicsAPI()

@@ -128,13 +128,7 @@ namespace nvrhi::vulkan
         // submission to the same queue.
         std::lock_guard lockGuard(m_Mutex);
         
-        std::vector<vk::PipelineStageFlags> waitStageArray(m_WaitSemaphores.size());
         std::vector<vk::CommandBuffer> commandBuffers(numCmd);
-
-        for (size_t i = 0; i < m_WaitSemaphores.size(); i++)
-        {
-            waitStageArray[i] = vk::PipelineStageFlagBits::eTopOfPipe;
-        }
 
         uint64_t const submissionID = ++m_LastSubmittedID;
 
@@ -172,28 +166,25 @@ namespace nvrhi::vulkan
         m_SignalSemaphores.push_back(trackingSemaphore);
         m_SignalSemaphoreValues.push_back(submissionID);
 
-        auto timelineSemaphoreInfo = vk::TimelineSemaphoreSubmitInfo()
-            .setSignalSemaphoreValueCount(uint32_t(m_SignalSemaphoreValues.size()))
-            .setPSignalSemaphoreValues(m_SignalSemaphoreValues.data());
-
-        if (!m_WaitSemaphoreValues.empty()) 
-        {
-            timelineSemaphoreInfo.setWaitSemaphoreValueCount(uint32_t(m_WaitSemaphoreValues.size()));
-            timelineSemaphoreInfo.setPWaitSemaphoreValues(m_WaitSemaphoreValues.data());
-        }
-
-        auto submitInfo = vk::SubmitInfo()
-            .setPNext(&timelineSemaphoreInfo)
-            .setCommandBufferCount(uint32_t(numCmd))
-            .setPCommandBuffers(commandBuffers.data())
-            .setWaitSemaphoreCount(uint32_t(m_WaitSemaphores.size()))
-            .setPWaitSemaphores(m_WaitSemaphores.empty() ? nullptr : m_WaitSemaphores.data())
-            .setPWaitDstStageMask(waitStageArray.data())
-            .setSignalSemaphoreCount(uint32_t(m_SignalSemaphores.size()))
-            .setPSignalSemaphores(m_SignalSemaphores.empty() ? nullptr : m_SignalSemaphores.data());
-
         try {
-            m_Queue.submit(submitInfo);
+            if (m_Context.synchronization2QueueSubmission)
+            {
+                submitWithSynchronization2(commandBuffers);
+            }
+            else
+            {
+                const std::vector<vk::PipelineStageFlags> waitStages(m_WaitSemaphores.size(), vk::PipelineStageFlagBits::eTopOfPipe);
+                const auto timelineSemaphoreInfo = vk::TimelineSemaphoreSubmitInfo()
+                    .setWaitSemaphoreValues(m_WaitSemaphoreValues)
+                    .setSignalSemaphoreValues(m_SignalSemaphoreValues);
+                const auto submitInfo = vk::SubmitInfo()
+                    .setPNext(&timelineSemaphoreInfo)
+                    .setCommandBuffers(commandBuffers)
+                    .setWaitSemaphores(m_WaitSemaphores)
+                    .setWaitDstStageMask(waitStages)
+                    .setSignalSemaphores(m_SignalSemaphores);
+                m_Queue.submit(submitInfo);
+            }
         }
         catch (vk::DeviceLostError&)
         {
@@ -206,6 +197,41 @@ namespace nvrhi::vulkan
         m_SignalSemaphoreValues.clear();
         
         return submissionID;
+    }
+
+    void Queue::submitWithSynchronization2(const std::vector<vk::CommandBuffer>& commandBuffers)
+    {
+        std::vector<vk::SemaphoreSubmitInfo> waits;
+        waits.reserve(m_WaitSemaphores.size());
+        for (size_t i = 0; i < m_WaitSemaphores.size(); ++i)
+        {
+            waits.push_back(vk::SemaphoreSubmitInfo()
+                .setSemaphore(m_WaitSemaphores[i])
+                .setValue(m_WaitSemaphoreValues[i])
+                .setStageMask(vk::PipelineStageFlagBits2::eTopOfPipe));
+        }
+
+        std::vector<vk::SemaphoreSubmitInfo> signals;
+        signals.reserve(m_SignalSemaphores.size());
+        for (size_t i = 0; i < m_SignalSemaphores.size(); ++i)
+        {
+            // Legacy queue submission signals after all submitted commands complete.
+            signals.push_back(vk::SemaphoreSubmitInfo()
+                .setSemaphore(m_SignalSemaphores[i])
+                .setValue(m_SignalSemaphoreValues[i])
+                .setStageMask(vk::PipelineStageFlagBits2::eAllCommands));
+        }
+
+        std::vector<vk::CommandBufferSubmitInfo> commands;
+        commands.reserve(commandBuffers.size());
+        for (vk::CommandBuffer commandBuffer : commandBuffers)
+            commands.push_back(vk::CommandBufferSubmitInfo().setCommandBuffer(commandBuffer));
+
+        const auto info = vk::SubmitInfo2()
+            .setWaitSemaphoreInfos(waits)
+            .setCommandBufferInfos(commands)
+            .setSignalSemaphoreInfos(signals);
+        m_Queue.submit2(info);
     }
 
     void Queue::updateTextureTileMappings(ITexture* _texture, const TextureTilesMapping* tileMappings, uint32_t numTileMappings)

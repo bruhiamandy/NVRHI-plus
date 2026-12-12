@@ -73,7 +73,8 @@ namespace nvrhi::vulkan
 
         uint32_t maxTimerQueries = 256;
 
-        // Indicates if VkPhysicalDeviceVulkan12Features::bufferDeviceAddress was set to 'true' at device creation time
+        // Indicates if bufferDeviceAddress was enabled at device creation time.
+        // Wrappers targeting Vulkan 1.4 or newer must set this explicitly to use buffer addresses.
         bool bufferDeviceAddressSupported = false;
         // Indicates if VkPhysicalDeviceVulkan12Features::descriptorBindingUniformBufferUpdateAfterBind was set to
         // 'true' at device creation time. Without it, ConstantBuffer entries of a bindless layout do not get
@@ -83,6 +84,17 @@ namespace nvrhi::vulkan
         bool logBufferLifetime = false;
 
         std::string vulkanLibraryName; // if empty, use default
+
+        // The effective core API version of the wrapped device, limited by the instance API version.
+        // NVRHI queues require timelineSemaphore. Framebuffer rendering and resource barriers require
+        // dynamicRendering and synchronization2, respectively.
+        uint32_t apiVersion = VK_API_VERSION_1_3;
+        // Declared enablement selects vkQueueSubmit2 and vkGetDeviceBufferMemoryRequirements.
+        bool synchronization2Enabled = false;
+        bool maintenance4Enabled = false;
+        // Vulkan 1.4 callers using ray tracing spheres or linear swept spheres declare maintenance5
+        // to allow these primitives in ray tracing pipelines.
+        bool maintenance5Enabled = false;
     };
 
     NVRHI_API DeviceHandle createDevice(const DeviceDesc& desc);

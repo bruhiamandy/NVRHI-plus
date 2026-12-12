@@ -871,11 +871,11 @@ namespace nvrhi::vulkan
                             .setMaxLod(std::numeric_limits<float>::max())
                             .setBorderColor(pickSamplerBorderColor(desc));
 
-        vk::SamplerReductionModeCreateInfoEXT samplerReductionCreateInfo;
+        vk::SamplerReductionModeCreateInfo samplerReductionCreateInfo;
         if (desc.reductionType == SamplerReductionType::Minimum || desc.reductionType == SamplerReductionType::Maximum)
         {
-            vk::SamplerReductionModeEXT reductionMode =
-                desc.reductionType == SamplerReductionType::Maximum ? vk::SamplerReductionModeEXT::eMax : vk::SamplerReductionModeEXT::eMin;
+            vk::SamplerReductionMode reductionMode =
+                desc.reductionType == SamplerReductionType::Maximum ? vk::SamplerReductionMode::eMax : vk::SamplerReductionMode::eMin;
             samplerReductionCreateInfo.setReductionMode(reductionMode);
 
             sampler->samplerInfo.setPNext(&samplerReductionCreateInfo);

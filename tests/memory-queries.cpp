@@ -44,6 +44,66 @@ struct Messages : nvrhi::IMessageCallback
     }
 };
 
+#if TEST_VULKAN
+static void runVulkanSubmission(nvrhi::vulkan::IDevice* device, VkDevice native,
+    PFN_vkGetDeviceProcAddr getDeviceProcAddr, bool bufferDeviceAddressEnabled)
+{
+    const auto createSemaphore = reinterpret_cast<PFN_vkCreateSemaphore>(getDeviceProcAddr(native, "vkCreateSemaphore"));
+    const auto destroySemaphore = reinterpret_cast<PFN_vkDestroySemaphore>(getDeviceProcAddr(native, "vkDestroySemaphore"));
+    const auto getSemaphoreCounterValue = reinterpret_cast<PFN_vkGetSemaphoreCounterValue>(getDeviceProcAddr(native, "vkGetSemaphoreCounterValue"));
+    check(createSemaphore && destroySemaphore && getSemaphoreCounterValue, "Vulkan semaphore entry points");
+
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkSemaphore binary;
+    check(createSemaphore(native, &semaphoreInfo, nullptr, &binary) == VK_SUCCESS, "create binary semaphore");
+    VkSemaphoreTypeCreateInfo timelineInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    timelineInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    semaphoreInfo.pNext = &timelineInfo;
+    VkSemaphore timeline;
+    check(createSemaphore(native, &semaphoreInfo, nullptr, &timeline) == VK_SUCCESS, "create timeline semaphore");
+
+    constexpr auto queue = nvrhi::CommandQueue::Graphics;
+    constexpr uint32_t expected = 0x1234abcd;
+    const auto sourceDesc = nvrhi::BufferDesc().setByteSize(sizeof(expected))
+        .setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(true);
+    auto source = device->createBuffer(sourceDesc);
+    auto readbackDesc = sourceDesc;
+    auto readback = device->createBuffer(readbackDesc.setCpuAccess(nvrhi::CpuAccessMode::Read));
+    auto first = device->createCommandList();
+    auto second = device->createCommandList();
+    check(source && readback && first && second, "Vulkan submission resources");
+    check((source->getGpuVirtualAddress() != 0) == bufferDeviceAddressEnabled, "Vulkan buffer address enablement");
+
+    first->open();
+    first->clearBufferUInt(source, expected);
+    first->close();
+    device->queueSignalSemaphore(queue, binary, 0);
+    device->queueSignalSemaphore(queue, timeline, 1);
+    const uint64_t firstID = device->executeCommandList(first);
+
+    second->open();
+    second->copyBuffer(readback, 0, source, 0, sizeof(expected));
+    second->close();
+    device->queueWaitForCommandList(queue, queue, firstID);
+    device->queueWaitForSemaphore(queue, binary, 0);
+    device->queueWaitForSemaphore(queue, timeline, 1);
+    device->queueSignalSemaphore(queue, timeline, 2);
+    const uint64_t secondID = device->executeCommandList(second);
+
+    check(device->waitForIdle() && secondID > firstID &&
+        device->queueGetCompletedInstance(queue) >= secondID, "Vulkan queue completion");
+    uint64_t timelineValue = 0;
+    check(getSemaphoreCounterValue(native, timeline, &timelineValue) == VK_SUCCESS && timelineValue == 2,
+        "Vulkan external timeline semaphore completion");
+    const auto* data = static_cast<const uint32_t*>(device->mapBuffer(readback, nvrhi::CpuAccessMode::Read));
+    check(data && *data == expected, "Vulkan submission readback");
+    device->unmapBuffer(readback);
+    device->runGarbageCollection();
+    destroySemaphore(native, timeline, nullptr);
+    destroySemaphore(native, binary, nullptr);
+}
+#endif
+
 #if TEST_D3D12
 static void runD3D12BufferQueries(nvrhi::IDevice* device)
 {
@@ -365,6 +425,8 @@ int main(int argc, char** argv)
             LOAD_VK(vkGetInstanceProcAddr);
             LOAD_VK(vkCreateInstance);
             LOAD_VK(vkEnumeratePhysicalDevices);
+            LOAD_VK(vkGetPhysicalDeviceProperties);
+            LOAD_VK(vkGetPhysicalDeviceFeatures2);
             LOAD_VK(vkGetPhysicalDeviceQueueFamilyProperties);
             LOAD_VK(vkCreateDevice);
             LOAD_VK(vkGetDeviceQueue);
@@ -374,7 +436,7 @@ int main(int argc, char** argv)
             LOAD_VK(vkDestroyInstance);
 #undef LOAD_VK
             VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-            app.apiVersion = VK_API_VERSION_1_2;
+            app.apiVersion = VK_API_VERSION_1_4;
             VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             instanceInfo.pApplicationInfo = &app;
             VkInstance instance;
@@ -383,46 +445,87 @@ int main(int argc, char** argv)
             check(vkEnumeratePhysicalDevices(instance, &count, nullptr) == VK_SUCCESS && count, "Vulkan physical devices");
             std::vector<VkPhysicalDevice> physical(count);
             check(vkEnumeratePhysicalDevices(instance, &count, physical.data()) == VK_SUCCESS, "Vulkan enumeration");
-            vkGetPhysicalDeviceQueueFamilyProperties(physical[0], &count, nullptr);
-            std::vector<VkQueueFamilyProperties> families(count);
-            vkGetPhysicalDeviceQueueFamilyProperties(physical[0], &count, families.data());
+            VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
             uint32_t family = 0;
-            while (family < count && !(families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) ++family;
-            check(family < count, "Vulkan graphics queue family");
+            for (VkPhysicalDevice candidate : physical)
+            {
+                VkPhysicalDeviceProperties properties;
+                vkGetPhysicalDeviceProperties(candidate, &properties);
+                if (properties.apiVersion < app.apiVersion)
+                    continue;
+
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate, &count, nullptr);
+                std::vector<VkQueueFamilyProperties> families(count);
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate, &count, families.data());
+                for (family = 0; family < count; ++family)
+                {
+                    if (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+                        break;
+                }
+                if (family < count)
+                {
+                    physicalDevice = candidate;
+                    break;
+                }
+            }
+            check(physicalDevice != VK_NULL_HANDLE, "Vulkan 1.4 physical device with a graphics queue");
+
             uint32_t extensionCount = 0;
-            check(vkEnumerateDeviceExtensionProperties(physical[0], nullptr, &extensionCount, nullptr) == VK_SUCCESS, "Vulkan extension count");
+            check(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extensionCount, nullptr) == VK_SUCCESS, "Vulkan extension count");
             std::vector<VkExtensionProperties> available(extensionCount);
-            check(vkEnumerateDeviceExtensionProperties(physical[0], nullptr, &extensionCount, available.data()) == VK_SUCCESS, "Vulkan extensions");
+            check(vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extensionCount, available.data()) == VK_SUCCESS, "Vulkan extensions");
             const char* rayTracingExtensions[] = {
                 VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-                VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
-                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME};
+                VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
             std::vector<const char*> enabledExtensions;
             for (const char* name : rayTracingExtensions)
                 for (const auto& extension : available)
                     if (std::strcmp(extension.extensionName, name) == 0) { enabledExtensions.push_back(name); break; }
-            const bool rayTracing = enabledExtensions.size() == std::size(rayTracingExtensions);
-            if (!rayTracing) enabledExtensions.clear();
-            std::printf("Vulkan ray tracing extensions: %s\n", rayTracing ? "enabled" : "unavailable");
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR supportedAccel{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+            VkPhysicalDeviceVulkan14Features supported14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+            VkPhysicalDeviceVulkan13Features supported13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+            VkPhysicalDeviceVulkan12Features supported12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            supported.pNext = &supported12;
+            supported12.pNext = &supported13;
+            supported13.pNext = &supported14;
+            if (enabledExtensions.size() == std::size(rayTracingExtensions))
+                supported14.pNext = &supportedAccel;
+            vkGetPhysicalDeviceFeatures2(physicalDevice, &supported);
+            check(supported12.timelineSemaphore && supported13.synchronization2 && supported13.dynamicRendering,
+                "Vulkan baseline features");
+
+            const bool rayTracing = supportedAccel.accelerationStructure && supported12.bufferDeviceAddress;
+            if (!rayTracing)
+                enabledExtensions.clear();
+            std::printf("Vulkan ray tracing: %s\n", rayTracing ? "enabled" : "unavailable");
             float priority = 1.f;
             VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
             queueInfo.queueFamilyIndex = family;
             queueInfo.queueCount = 1;
             queueInfo.pQueuePriorities = &priority;
             VkPhysicalDeviceAccelerationStructureFeaturesKHR accelFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
-            accelFeatures.accelerationStructure = VK_TRUE;
-            VkPhysicalDeviceVulkan12Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-            features.pNext = rayTracing ? &accelFeatures : nullptr;
-            features.timelineSemaphore = VK_TRUE;
-            features.bufferDeviceAddress = rayTracing ? VK_TRUE : VK_FALSE;
+            accelFeatures.accelerationStructure = rayTracing;
+            VkPhysicalDeviceVulkan14Features features14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+            features14.pNext = rayTracing ? &accelFeatures : nullptr;
+            features14.maintenance5 = supported14.maintenance5;
+            VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+            features13.pNext = &features14;
+            features13.dynamicRendering = VK_TRUE;
+            features13.synchronization2 = VK_TRUE;
+            features13.maintenance4 = supported13.maintenance4;
+            VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            features12.pNext = &features13;
+            features12.timelineSemaphore = VK_TRUE;
+            features12.bufferDeviceAddress = supported12.bufferDeviceAddress;
             VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-            deviceInfo.pNext = &features;
+            deviceInfo.pNext = &features12;
             deviceInfo.queueCreateInfoCount = 1;
             deviceInfo.pQueueCreateInfos = &queueInfo;
             deviceInfo.enabledExtensionCount = uint32_t(enabledExtensions.size());
             deviceInfo.ppEnabledExtensionNames = enabledExtensions.data();
             VkDevice native;
-            check(vkCreateDevice(physical[0], &deviceInfo, nullptr, &native) == VK_SUCCESS, "Vulkan device");
+            check(vkCreateDevice(physicalDevice, &deviceInfo, nullptr, &native) == VK_SUCCESS, "Vulkan 1.4 device");
             if (rayTracing)
                 g_vkGetAccelerationStructureBuildSizesKHR = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(
                     vkGetDeviceProcAddr(native, "vkGetAccelerationStructureBuildSizesKHR"));
@@ -430,8 +533,13 @@ int main(int argc, char** argv)
             desc.instance = instance;
             desc.deviceExtensions = enabledExtensions.data();
             desc.numDeviceExtensions = enabledExtensions.size();
-            desc.physicalDevice = physical[0];
+            desc.physicalDevice = physicalDevice;
             desc.device = native;
+            desc.apiVersion = app.apiVersion;
+            desc.bufferDeviceAddressSupported = features12.bufferDeviceAddress != VK_FALSE;
+            desc.synchronization2Enabled = features13.synchronization2 != VK_FALSE;
+            desc.maintenance4Enabled = features13.maintenance4 != VK_FALSE;
+            desc.maintenance5Enabled = features14.maintenance5 != VK_FALSE;
             desc.graphicsQueueIndex = int(family);
             vkGetDeviceQueue(native, family, 0, &desc.graphicsQueue);
             desc.errorCB = &messages;
@@ -441,7 +549,19 @@ int main(int argc, char** argv)
             {
                 auto device = nvrhi::vulkan::createDevice(desc);
                 runDevice(device, messages);
+                runVulkanSubmission(device, native, vkGetDeviceProcAddr, desc.bufferDeviceAddressSupported);
+                std::printf("Vulkan synchronization2 submission: binary and timeline semaphores, GPU readback verified\n");
             }
+            {
+                desc.bufferDeviceAddressSupported = false;
+                desc.synchronization2Enabled = false;
+                desc.maintenance4Enabled = false;
+                auto device = nvrhi::vulkan::createDevice(desc);
+                check(device != nullptr, "Vulkan device with fallback paths");
+                runVulkanSubmission(device, native, vkGetDeviceProcAddr, desc.bufferDeviceAddressSupported);
+                std::printf("Vulkan legacy submission: binary and timeline semaphores, GPU readback verified\n");
+            }
+            check(messages.errors == 0, "no unexpected Vulkan errors");
             vkDestroyDevice(native, nullptr);
             vkDestroyInstance(instance, nullptr);
 #ifdef _WIN32

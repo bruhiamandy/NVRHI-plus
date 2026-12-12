@@ -81,7 +81,7 @@ namespace nvrhi::vulkan
             { VK_EXT_DEBUG_UTILS_EXTENSION_NAME, &m_Context.extensions.EXT_debug_utils },
             { VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME, &m_Context.extensions.EXT_opacity_micromap },
             { VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, &m_Context.extensions.KHR_acceleration_structure },
-            { VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, &m_Context.extensions.buffer_device_address },
+            { VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, &m_Context.extensions.KHR_buffer_device_address },
             { VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, &m_Context.extensions.KHR_fragment_shading_rate },
             { VK_KHR_RAY_QUERY_EXTENSION_NAME,&m_Context.extensions.KHR_ray_query },
             { VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, &m_Context.extensions.KHR_ray_tracing_pipeline },
@@ -122,9 +122,16 @@ namespace nvrhi::vulkan
             }
         }
 
-        // The Vulkan 1.2 way of enabling bufferDeviceAddress
-        if (desc.bufferDeviceAddressSupported)
-            m_Context.extensions.buffer_device_address = true;
+        m_Context.apiVersion = desc.apiVersion;
+        const bool vulkan14 = desc.apiVersion >= VK_API_VERSION_1_4;
+        // Keep the extension declaration accepted by existing wrappers. Vulkan 1.4
+        // callers declare bufferDeviceAddress itself.
+        m_Context.bufferDeviceAddressEnabled = desc.bufferDeviceAddressSupported ||
+            (!vulkan14 && m_Context.extensions.KHR_buffer_device_address);
+        m_Context.synchronization2QueueSubmission = desc.synchronization2Enabled && desc.apiVersion >= VK_API_VERSION_1_3;
+        m_Context.deviceBufferMemoryRequirements = desc.maintenance4Enabled && desc.apiVersion >= VK_API_VERSION_1_3;
+        m_Context.rayTracingPipelineFlags2 = m_Context.extensions.NV_ray_tracing_linear_swept_spheres &&
+            (!vulkan14 || desc.maintenance5Enabled);
 
         m_Context.descriptorBindingUniformBufferUpdateAfterBind = desc.descriptorBindingUniformBufferUpdateAfterBind;
 
@@ -851,7 +858,7 @@ namespace nvrhi::vulkan
         heap->managed = true;
 
         // Set the Device Address bit if that feature is supported, because the heap might be used to store acceleration structures
-        const bool enableDeviceAddress = m_Context.extensions.buffer_device_address;
+        const bool enableDeviceAddress = m_Context.bufferDeviceAddressEnabled;
 
         const vk::Result res = m_Allocator.allocateMemory(heap, memoryRequirements, memoryPropertyFlags, enableDeviceAddress);
 

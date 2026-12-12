@@ -78,7 +78,7 @@ namespace nvrhi::vulkan
         if (desc.isShaderBindingTable)
             usageFlags |= vk::BufferUsageFlagBits::eShaderBindingTableKHR;
 
-        if (m_Context.extensions.buffer_device_address)
+        if (m_Context.bufferDeviceAddressEnabled)
             usageFlags |= vk::BufferUsageFlagBits::eShaderDeviceAddress;
 
         uint64_t size = desc.byteSize;
@@ -126,6 +126,13 @@ namespace nvrhi::vulkan
         if (desc.sharedResourceFlags == SharedResourceFlags::Shared)
             bufferInfo.setPNext(&externalBuffer);
 
+        vk::MemoryRequirements memoryRequirements;
+        if (!desc.isVirtual && m_Context.deviceBufferMemoryRequirements)
+        {
+            const auto bufferRequirements = vk::DeviceBufferMemoryRequirements().setPCreateInfo(&bufferInfo);
+            memoryRequirements = m_Context.device.getBufferMemoryRequirements(bufferRequirements).memoryRequirements;
+        }
+
         vk::Result res = m_Context.device.createBuffer(&bufferInfo, m_Context.allocationCallbacks, &buffer->buffer);
         CHECK_VK_FAIL(res);
 
@@ -133,7 +140,10 @@ namespace nvrhi::vulkan
 
         if (!desc.isVirtual)
         {
-            res = m_Allocator.allocateBufferMemory(buffer, (usageFlags & vk::BufferUsageFlagBits::eShaderDeviceAddress) != vk::BufferUsageFlags(0));
+            if (!m_Context.deviceBufferMemoryRequirements)
+                m_Context.device.getBufferMemoryRequirements(buffer->buffer, &memoryRequirements);
+
+            res = m_Allocator.allocateBufferMemory(buffer, memoryRequirements, m_Context.bufferDeviceAddressEnabled);
             CHECK_VK_FAIL(res)
 
             m_Context.nameVKObject(buffer->memory, vk::ObjectType::eDeviceMemory, vk::DebugReportObjectTypeEXT::eDeviceMemory, desc.debugName.c_str());
@@ -144,12 +154,8 @@ namespace nvrhi::vulkan
                 assert(buffer->mappedMemory);
             }
 
-            if (m_Context.extensions.buffer_device_address)
-            {
-                auto addressInfo = vk::BufferDeviceAddressInfo().setBuffer(buffer->buffer);
-
-                buffer->deviceAddress = m_Context.device.getBufferAddress(addressInfo);
-            }
+            if (m_Context.bufferDeviceAddressEnabled)
+                buffer->deviceAddress = m_Context.getBufferAddress(buffer->buffer);
 
             if (desc.sharedResourceFlags == SharedResourceFlags::Shared)
             {
@@ -212,12 +218,8 @@ namespace nvrhi::vulkan
         buffer->desc = desc;
         buffer->managed = false;
         
-        if (m_Context.extensions.buffer_device_address)
-        {
-            auto addressInfo = vk::BufferDeviceAddressInfo().setBuffer(buffer->buffer);
-
-            buffer->deviceAddress = m_Context.device.getBufferAddress(addressInfo);
-        }
+        if (m_Context.bufferDeviceAddressEnabled)
+            buffer->deviceAddress = m_Context.getBufferAddress(buffer->buffer);
 
         return BufferHandle::Create(buffer);
     }
@@ -674,14 +676,19 @@ namespace nvrhi::vulkan
 
         buffer->heap = heap;
 
-        if (m_Context.extensions.buffer_device_address)
-        {
-            auto addressInfo = vk::BufferDeviceAddressInfo().setBuffer(buffer->buffer);
-
-            buffer->deviceAddress = m_Context.device.getBufferAddress(addressInfo);
-        }
+        if (m_Context.bufferDeviceAddressEnabled)
+            buffer->deviceAddress = m_Context.getBufferAddress(buffer->buffer);
 
         return true;
+    }
+
+    vk::DeviceAddress VulkanContext::getBufferAddress(vk::Buffer buffer) const
+    {
+        const auto addressInfo = vk::BufferDeviceAddressInfo().setBuffer(buffer);
+        if (apiVersion < VK_API_VERSION_1_2 && extensions.KHR_buffer_device_address)
+            return device.getBufferAddressKHR(addressInfo);
+
+        return device.getBufferAddress(addressInfo);
     }
 
 } // namespace nvrhi::vulkan

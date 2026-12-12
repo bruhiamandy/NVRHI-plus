@@ -141,7 +141,7 @@ namespace nvrhi::vulkan
             bool EXT_debug_report = false;
             bool EXT_debug_marker = false;
             bool KHR_acceleration_structure = false;
-            bool buffer_device_address = false; // either KHR_ or Vulkan 1.2 versions
+            bool KHR_buffer_device_address = false;
             bool KHR_ray_query = false;
             bool KHR_ray_tracing_pipeline = false;
             bool KHR_ray_tracing_position_fetch = false;
@@ -180,6 +180,11 @@ namespace nvrhi::vulkan
         vk::PhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV linearSweptSpheresFeatures;
         vk::PhysicalDeviceSubgroupProperties subgroupProperties;
         IMessageCallback* messageCallback = nullptr;
+        uint32_t apiVersion = VK_API_VERSION_1_3;
+        bool bufferDeviceAddressEnabled = false;
+        bool synchronization2QueueSubmission = false;
+        bool deviceBufferMemoryRequirements = false;
+        bool rayTracingPipelineFlags2 = false;
         bool logBufferLifetime = false;
         bool descriptorBindingUniformBufferUpdateAfterBind = false;
 #ifdef NVRHI_WITH_RTXMU
@@ -188,6 +193,7 @@ namespace nvrhi::vulkan
 #endif
         vk::DescriptorSetLayout emptyDescriptorSetLayout;
 
+        vk::DeviceAddress getBufferAddress(vk::Buffer buffer) const;
         void nameVKObject(const void* handle, const vk::ObjectType objtype,
             const vk::DebugReportObjectTypeEXT objtypeEXT, const char* name) const;
         void error(const std::string& message) const;
@@ -281,6 +287,8 @@ namespace nvrhi::vulkan
         bool waitCommandList(uint64_t commandListID, uint64_t timeout);
 
     private:
+        void submitWithSynchronization2(const std::vector<vk::CommandBuffer>& commandBuffers);
+
         const VulkanContext& m_Context;
 
         vk::Queue m_Queue;
@@ -319,7 +327,7 @@ namespace nvrhi::vulkan
             : m_Context(context)
         { }
 
-        vk::Result allocateBufferMemory(Buffer* buffer, bool enableBufferAddress = false) const;
+        vk::Result allocateBufferMemory(Buffer* buffer, const vk::MemoryRequirements& memoryRequirements, bool enableBufferAddress) const;
         void freeBufferMemory(Buffer* buffer) const;
 
         vk::Result allocateTextureMemory(Texture* texture) const;

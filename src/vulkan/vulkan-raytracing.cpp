@@ -1750,17 +1750,14 @@ namespace nvrhi::vulkan
         auto pipelineClusters = vk::RayTracingPipelineClusterAccelerationStructureCreateInfoNV()
             .setAllowClusterAccelerationStructure(desc.allowClusters);
 
-        auto pipelineFlags2 = vk::PipelineCreateFlags2CreateInfoKHR();
-        if (m_Context.extensions.NV_ray_tracing_linear_swept_spheres)
-        {
-            pipelineFlags2.setFlags(vk::PipelineCreateFlagBits2::eRayTracingAllowSpheresAndLinearSweptSpheresNV);
-        }
+        auto pipelineFlags2 = vk::PipelineCreateFlags2CreateInfo()
+            .setFlags(vk::PipelineCreateFlagBits2::eRayTracingAllowSpheresAndLinearSweptSpheresNV);
 
         // Build the linked list of extension structures
 #define APPEND_EXTENSION(condition, desc) if (condition) { (desc).pNext = pNext; pNext = &(desc); }
         void* pNext = nullptr;
         APPEND_EXTENSION(m_Context.extensions.NV_cluster_acceleration_structure, pipelineClusters);
-        APPEND_EXTENSION(m_Context.extensions.NV_ray_tracing_linear_swept_spheres, pipelineFlags2);
+        APPEND_EXTENSION(m_Context.rayTracingPipelineFlags2, pipelineFlags2);
 #undef APPEND_EXTENSION
 
         auto pipelineInfo = vk::RayTracingPipelineCreateInfoKHR()

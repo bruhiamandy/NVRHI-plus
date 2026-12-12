@@ -43,6 +43,9 @@ namespace nvrhi::vulkan
         virtual void queueWaitForSemaphore(CommandQueue waitQueue, VkSemaphore semaphore, uint64_t value) = 0;
         virtual void queueSignalSemaphore(CommandQueue executionQueue, VkSemaphore semaphore, uint64_t value) = 0;
         virtual uint64_t queueGetCompletedInstance(CommandQueue queue) = 0;
+
+        // Exports the current driver cache. On failure, leaves data unchanged.
+        virtual bool getPipelineCacheData(std::vector<uint8_t>& data) { (void)data; return false; }
     };
 
     typedef RefCountPtr<IDevice> DeviceHandle;
@@ -95,6 +98,10 @@ namespace nvrhi::vulkan
         // Vulkan 1.4 callers using ray tracing spheres or linear swept spheres declare maintenance5
         // to allow these primitives in ray tracing pipelines.
         bool maintenance5Enabled = false;
+
+        // Optional data from getPipelineCacheData. Keep the bytes valid through createDevice.
+        const void* pipelineCacheData = nullptr;
+        size_t pipelineCacheDataSize = 0;
     };
 
     NVRHI_API DeviceHandle createDevice(const DeviceDesc& desc);

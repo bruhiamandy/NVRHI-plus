@@ -900,19 +900,27 @@ int main(int argc, char** argv)
 #if !TEST_SHARED
             VULKAN_HPP_DEFAULT_DISPATCHER.init(instance, vkGetInstanceProcAddr, native);
 #endif
+            std::vector<uint8_t> pipelineCacheData;
             {
                 auto device = nvrhi::vulkan::createDevice(desc);
                 runDevice(device, messages);
                 runVulkanSubmission(device, native, vkGetDeviceProcAddr, desc.bufferDeviceAddressSupported);
+                check(device->getPipelineCacheData(pipelineCacheData) &&
+                    pipelineCacheData.size() >= sizeof(VkPipelineCacheHeaderVersionOne), "export Vulkan pipeline cache");
                 std::printf("Vulkan synchronization2 submission: binary and timeline semaphores, GPU readback verified\n");
             }
             {
                 desc.bufferDeviceAddressSupported = false;
                 desc.synchronization2Enabled = false;
                 desc.maintenance4Enabled = false;
+                desc.pipelineCacheData = pipelineCacheData.data();
+                desc.pipelineCacheDataSize = pipelineCacheData.size();
                 auto device = nvrhi::vulkan::createDevice(desc);
                 check(device != nullptr, "Vulkan device with fallback paths");
                 runVulkanSubmission(device, native, vkGetDeviceProcAddr, desc.bufferDeviceAddressSupported);
+                std::vector<uint8_t> reexported;
+                check(device->getPipelineCacheData(reexported) && reexported.size() >= sizeof(VkPipelineCacheHeaderVersionOne),
+                    "export Vulkan pipeline cache after importing its bytes");
                 std::printf("Vulkan legacy submission: binary and timeline semaphores, GPU readback verified\n");
             }
             check(messages.errors == 0, "no unexpected Vulkan errors");

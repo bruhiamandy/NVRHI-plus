@@ -21,6 +21,7 @@
 */
 
 #include "vulkan-backend.h"
+#include <cstring>
 #include <unordered_map>
 #include <sstream>
 
@@ -268,9 +269,26 @@ namespace nvrhi::vulkan
         }
 #endif
         auto pipelineInfo = vk::PipelineCacheCreateInfo();
+        if (desc.pipelineCacheData && desc.pipelineCacheDataSize >= sizeof(VkPipelineCacheHeaderVersionOne))
+        {
+            VkPipelineCacheHeaderVersionOne header;
+            std::memcpy(&header, desc.pipelineCacheData, sizeof(header));
+            const auto& properties = m_Context.physicalDeviceProperties;
+            if (header.headerSize == sizeof(header) && header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+                header.vendorID == properties.vendorID && header.deviceID == properties.deviceID &&
+                std::memcmp(header.pipelineCacheUUID, properties.pipelineCacheUUID.data(), VK_UUID_SIZE) == 0)
+            {
+                pipelineInfo.setInitialDataSize(desc.pipelineCacheDataSize).setPInitialData(desc.pipelineCacheData);
+            }
+        }
         vk::Result res = m_Context.device.createPipelineCache(&pipelineInfo,
             m_Context.allocationCallbacks,
             &m_Context.pipelineCache);
+        if (res != vk::Result::eSuccess && pipelineInfo.initialDataSize != 0)
+        {
+            pipelineInfo.setInitialDataSize(0).setPInitialData(nullptr);
+            res = m_Context.device.createPipelineCache(&pipelineInfo, m_Context.allocationCallbacks, &m_Context.pipelineCache);
+        }
 
         if (res != vk::Result::eSuccess)
         {
@@ -331,6 +349,33 @@ namespace nvrhi::vulkan
         default:
             return nullptr;
         }
+    }
+
+    bool Device::getPipelineCacheData(std::vector<uint8_t>& data)
+    {
+        if (!m_Context.pipelineCache)
+            return false;
+
+        std::vector<uint8_t> bytes;
+        for (unsigned attempt = 0; attempt < 3; ++attempt)
+        {
+            size_t size = 0;
+            if (m_Context.device.getPipelineCacheData(m_Context.pipelineCache, &size, nullptr) != vk::Result::eSuccess ||
+                size == 0)
+                return false;
+            bytes.resize(size);
+            const auto result = m_Context.device.getPipelineCacheData(m_Context.pipelineCache, &size, bytes.data());
+            if (result == vk::Result::eSuccess)
+            {
+                bytes.resize(size);
+                data.swap(bytes);
+                return true;
+            }
+            if (result != vk::Result::eIncomplete)
+                return false;
+        }
+
+        return false;
     }
 
     GraphicsAPI Device::getGraphicsAPI()

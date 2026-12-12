@@ -38,6 +38,11 @@ namespace nvrhi::d3d11
             m_Context.error("Framebuffer load/store operations are unavailable on D3D11");
             return nullptr;
         }
+        if (hasFramebufferColorResolves(desc))
+        {
+            m_Context.error("Framebuffer color resolves are unavailable on D3D11");
+            return nullptr;
+        }
 
         Framebuffer *ret = new Framebuffer();
         ret->desc = desc;

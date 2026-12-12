@@ -325,7 +325,7 @@ namespace nvrhi::webgpu
         if (lastRenderFramebuffer.Get() != framebuffer)
         {
             lastRenderFramebuffer = nullptr;
-            if (framebuffer->hasLoadStoreOps)
+            if (framebuffer->hasAttachmentOps)
                 beginRender(false);
         }
     }
@@ -354,6 +354,7 @@ namespace nvrhi::webgpu
             const auto& clear = attachment.clearColor;
             colors[i] = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             colors[i].view = framebuffer->colorViews[i].get();
+            colors[i].resolveTarget = framebuffer->resolveViews[i].get();
             colors[i].loadOp = firstPass && attachment.loadOp == AttachmentLoadOp::Clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
             colors[i].storeOp = attachment.storeOp == AttachmentStoreOp::Discard ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
             colors[i].clearValue = { clear.r, clear.g, clear.b, clear.a };

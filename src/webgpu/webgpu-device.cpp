@@ -664,6 +664,7 @@ namespace nvrhi::webgpu
         {
         case Feature::ConstantBufferRanges:
         case Feature::FramebufferLoadStoreOps:
+        case Feature::FramebufferColorResolve:
             return true;
         case Feature::ConservativeRasterization:
             return context->hasFeature(WGPUFeatureName(WGPUNativeFeature_ConservativeRasterization));

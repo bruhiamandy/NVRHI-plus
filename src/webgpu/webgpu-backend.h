@@ -250,9 +250,10 @@ namespace nvrhi::webgpu
         std::shared_ptr<Context> context;
         FramebufferDesc desc;
         FramebufferInfoEx info;
-        bool hasLoadStoreOps = false;
+        bool hasAttachmentOps = false;
         std::vector<TextureHandle> textures;
         std::vector<NativeView> colorViews;
+        std::vector<NativeView> resolveViews;
         NativeView depthView;
     };
 

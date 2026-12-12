@@ -223,6 +223,11 @@ namespace nvrhi::d3d12
             m_Context.error("Framebuffer load/store operations are unavailable on D3D12");
             return nullptr;
         }
+        if (hasFramebufferColorResolves(desc))
+        {
+            m_Context.error("Framebuffer color resolves are unavailable on D3D12");
+            return nullptr;
+        }
 
         Framebuffer *fb = new Framebuffer(m_Resources);
         fb->desc = desc;

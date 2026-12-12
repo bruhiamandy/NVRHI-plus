@@ -607,6 +607,30 @@ static void runWebGpuWork(nvrhi::IDevice* device, bool attachmentOps = false)
             "WebGPU preserves the framebuffer across a split without repeating its clear");
     device->unmapStagingTexture(staging);
     device->runGarbageCollection();
+
+    if (attachmentOps)
+    {
+        check(device->queryFeatureSupport(nvrhi::Feature::FramebufferColorResolve), "WebGPU in-pass color resolve feature");
+        auto multisample = device->createTexture(nvrhi::TextureDesc(colorDesc)
+            .setDimension(nvrhi::TextureDimension::Texture2DMS).setSampleCount(4));
+        check(multisample != nullptr, "create WebGPU multisample attachment");
+        auto resolveFramebuffer = device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(
+            nvrhi::FramebufferAttachment().setTexture(multisample).setClearColor(nvrhi::Color(0, 1, 0, 1))
+                .setStoreOp(nvrhi::AttachmentStoreOp::Discard).setResolveTexture(color)));
+        check(resolveFramebuffer != nullptr, "create WebGPU resolve framebuffer");
+        auto resolvePipeline = device->createGraphicsPipeline(nvrhi::GraphicsPipelineDesc()
+            .setVertexShader(vertex).setPixelShader(pixel).setRenderState(renderState), resolveFramebuffer->getFramebufferInfo());
+        check(resolvePipeline != nullptr, "create WebGPU multisample pipeline");
+        commands->open();
+        commands->setGraphicsState(nvrhi::GraphicsState().setPipeline(resolvePipeline).setFramebuffer(resolveFramebuffer));
+        commands->copyTexture(staging, slice, color, slice);
+        commands->close();
+        check(device->executeCommandList(commands) != 0 && device->waitForIdle(), "submit WebGPU in-pass resolve");
+        pixels = static_cast<const uint8_t*>(device->mapStagingTexture(staging, slice, nvrhi::CpuAccessMode::Read, &rowPitch));
+        check(pixels && std::memcmp(pixels, &green, sizeof(green)) == 0, "WebGPU resolves clear before discarding MSAA source");
+        device->unmapStagingTexture(staging);
+        device->runGarbageCollection();
+    }
 }
 
 static void runWebGpuBackend(Messages& messages)

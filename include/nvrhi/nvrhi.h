@@ -65,7 +65,7 @@ namespace nvrhi
 {
     // Version of the public API provided by NVRHI.
     // Increment this when any changes to the API are made.
-    static constexpr uint32_t c_HeaderVersion = 32;
+    static constexpr uint32_t c_HeaderVersion = 33;
 
     // Verifies that the version of the implementation matches the version of the header.
     // Returns true if they match. Use this when initializing apps using NVRHI as a shared library.
@@ -1393,6 +1393,13 @@ namespace nvrhi
         Color clearColor;
         float clearDepth = 1.f;
         uint8_t clearStencil = 0;
+
+        // Optional single-sample color render target for a multisample color attachment.
+        // Requires Feature::FramebufferColorResolve. The selected views must have matching formats,
+        // dimensions and layer counts. Each native pass resolves at its end, including implicit breaks.
+        // Use Store if a later pass needs the multisample source, or fully initialize it in that pass.
+        ITexture* resolveTexture = nullptr;
+        TextureSubresourceSet resolveSubresources;
         
         constexpr FramebufferAttachment& setTexture(ITexture* t) { texture = t; return *this; }
         constexpr FramebufferAttachment& setSubresources(TextureSubresourceSet value) { subresources = value; return *this; }
@@ -1407,6 +1414,12 @@ namespace nvrhi
         constexpr FramebufferAttachment& setClearDepthStencil(float depth, uint8_t stencil = 0)
         {
             clearDepth = depth; clearStencil = stencil; loadOp = AttachmentLoadOp::Clear; return *this;
+        }
+        constexpr FramebufferAttachment& setResolveTexture(ITexture* target, TextureSubresourceSet targetSubresources = {})
+        {
+            resolveTexture = target;
+            resolveSubresources = targetSubresources;
+            return *this;
         }
 
         [[nodiscard]] bool valid() const { return texture != nullptr; }
@@ -3229,6 +3242,7 @@ namespace nvrhi
         CooperativeVectorTraining,
         EnhancedBarriers, // DX12 only feature
         FramebufferLoadStoreOps,
+        FramebufferColorResolve,
     };
 
     enum class MessageSeverity : uint8_t

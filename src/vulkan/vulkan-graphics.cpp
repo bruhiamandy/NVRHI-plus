@@ -23,6 +23,9 @@
 #include "vulkan-backend.h"
 #include "../common/framebuffer.h"
 #include <nvrhi/common/misc.h>
+#include <vulkan/vulkan_format_traits.hpp>
+
+#include <cstring>
 
 namespace nvrhi::vulkan
 {
@@ -76,15 +79,55 @@ namespace nvrhi::vulkan
             return nullptr;
         }
 
-        Framebuffer *fb = new Framebuffer();
+        const auto sameTexture = [](ITexture* first, ITexture* second) {
+            const auto* lhs = dynamic_cast<Texture*>(first);
+            const auto* rhs = dynamic_cast<Texture*>(second);
+            return lhs && rhs && lhs->image == rhs->image;
+        };
+        if (const char* error = validateFramebufferColorResolves(desc, sameTexture))
+        {
+            m_Context.error(error);
+            return nullptr;
+        }
+
+        auto fb = RefCountPtr<Framebuffer>::Create(new Framebuffer());
         fb->desc = desc;
-        fb->framebufferInfo = FramebufferInfoEx(desc);
-        fb->hasLoadStoreOps = hasFramebufferLoadStoreOps(desc);
+        for (auto& attachment : fb->desc.colorAttachments)
+        {
+            if (attachment.resolveTexture)
+            {
+                attachment.subresources = framebufferResolveRange(attachment.subresources, attachment.texture->getDesc());
+                attachment.resolveSubresources = framebufferResolveRange(attachment.resolveSubresources, attachment.resolveTexture->getDesc());
+            }
+        }
+        fb->framebufferInfo = FramebufferInfoEx(fb->desc);
+        fb->hasAttachmentOps = hasFramebufferLoadStoreOps(desc) || hasFramebufferColorResolves(desc);
 
         for(uint32_t i = 0; i < desc.colorAttachments.size(); i++)
         {
-            const auto& rt = desc.colorAttachments[i];
-            Texture* t = checked_cast<Texture*>(rt.texture);
+            const auto& rt = fb->desc.colorAttachments[i];
+            Texture* t = rt.resolveTexture ? dynamic_cast<Texture*>(rt.texture) : checked_cast<Texture*>(rt.texture);
+            auto* target = dynamic_cast<Texture*>(rt.resolveTexture);
+            if (rt.resolveTexture && (!t || !target || !t->isFromContext(m_Context) || !target->isFromContext(m_Context)))
+            {
+                m_Context.error("Framebuffer color resolve textures must belong to this Vulkan device");
+                return nullptr;
+            }
+            if (target && t->imageInfo.format != target->imageInfo.format &&
+                (!t->desc.isTypeless || std::strcmp(vk::compatibilityClass(t->imageInfo.format),
+                    vk::compatibilityClass(target->imageInfo.format)) != 0))
+            {
+                m_Context.error("Framebuffer color resolve format is incompatible with the Vulkan source texture");
+                return nullptr;
+            }
+            if (target && (fb->framebufferInfo.width != std::max(t->desc.width >> rt.subresources.baseMipLevel, 1u) ||
+                fb->framebufferInfo.height != std::max(t->desc.height >> rt.subresources.baseMipLevel, 1u) ||
+                fb->framebufferInfo.arraySize != rt.subresources.numArraySlices ||
+                fb->framebufferInfo.sampleCount != t->desc.sampleCount))
+            {
+                m_Context.error("Framebuffer color resolve source must match the Vulkan framebuffer dimensions and samples");
+                return nullptr;
+            }
 
             assert(fb->framebufferInfo.width == std::max(t->desc.width >> rt.subresources.baseMipLevel, 1u));
             assert(fb->framebufferInfo.height == std::max(t->desc.height >> rt.subresources.baseMipLevel, 1u));
@@ -104,6 +147,21 @@ namespace nvrhi::vulkan
             if (rt.loadOp == AttachmentLoadOp::Clear)
                 attachmentInfo.clearValue.setColor(getAttachmentClearColor(rt, fb->framebufferInfo.colorFormats[i]));
 
+            if (target)
+            {
+                const auto resolveDimension = getDimensionForFramebuffer(target->desc.dimension, rt.resolveSubresources.numArraySlices > 1);
+                const auto& resolveView = target->getSubresourceView(rt.resolveSubresources, resolveDimension, Format::UNKNOWN,
+                    vk::ImageUsageFlagBits::eColorAttachment);
+                if (!view.view || !resolveView.view)
+                {
+                    m_Context.error("Failed to create Vulkan framebuffer color resolve views");
+                    return nullptr;
+                }
+                attachmentInfo.setResolveImageView(resolveView.view)
+                    .setResolveImageLayout(vk::ImageLayout::eColorAttachmentOptimal)
+                    .setResolveMode(vk::ResolveModeFlagBits::eAverage);
+                fb->resources.push_back(target);
+            }
             fb->resources.push_back(rt.texture);
         }
 
@@ -169,7 +227,7 @@ namespace nvrhi::vulkan
             fb->resources.push_back(vrsAttachment.texture);
         }
         
-        return FramebufferHandle::Create(fb);
+        return fb;
     }
 
     void countSpecializationConstants(
@@ -534,7 +592,7 @@ namespace nvrhi::vulkan
         auto colorAttachments = framebuffer->colorAttachments;
         auto depthAttachment = framebuffer->depthAttachment;
         auto stencilAttachment = framebuffer->stencilAttachment;
-        if (m_LastRenderFramebuffer == framebuffer && framebuffer->hasLoadStoreOps)
+        if (m_LastRenderFramebuffer == framebuffer && framebuffer->hasAttachmentOps)
         {
             for (auto& attachment : colorAttachments)
                 attachment.loadOp = vk::AttachmentLoadOp::eLoad;

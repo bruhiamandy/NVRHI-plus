@@ -7,6 +7,28 @@ namespace nvrhi::webgpu
 {
     namespace
     {
+        bool supportsColorResolve(const Context& context, WGPUTextureFormat format)
+        {
+            switch (format)
+            {
+            case WGPUTextureFormat_R8Unorm:
+            case WGPUTextureFormat_RG8Unorm:
+            case WGPUTextureFormat_RGBA8Unorm:
+            case WGPUTextureFormat_RGBA8UnormSrgb:
+            case WGPUTextureFormat_BGRA8Unorm:
+            case WGPUTextureFormat_BGRA8UnormSrgb:
+            case WGPUTextureFormat_R16Float:
+            case WGPUTextureFormat_RG16Float:
+            case WGPUTextureFormat_RGBA16Float:
+            case WGPUTextureFormat_RGB10A2Unorm:
+                return true;
+            case WGPUTextureFormat_RG11B10Ufloat:
+                return context.hasFeature(WGPUFeatureName_RG11B10UfloatRenderable);
+            default:
+                return false;
+            }
+        }
+
         bool bindingNumber(const BindingLayoutDesc& desc, const BindingLayoutItem& item, uint32_t limit, uint32_t& number)
         {
             uint32_t offset;
@@ -579,6 +601,17 @@ namespace nvrhi::webgpu
             return nullptr;
         }
 
+        const auto sameTexture = [&](ITexture* first, ITexture* second) {
+            const auto* lhs = cast<Texture>(first, context.get());
+            const auto* rhs = cast<Texture>(second, context.get());
+            return lhs && rhs && lhs->native.get() == rhs->native.get();
+        };
+        if (const char* error = validateFramebufferColorResolves(desc, sameTexture))
+        {
+            context->error(error);
+            return nullptr;
+        }
+
         if ((desc.colorAttachments.empty() && !desc.depthAttachment.valid()) || desc.shadingRateAttachment.valid() ||
             desc.colorAttachments.size() > context->limits.maxColorAttachments)
         {
@@ -589,10 +622,12 @@ namespace nvrhi::webgpu
         auto framebuffer = RefCountPtr<Framebuffer>::Create(new Framebuffer);
         framebuffer->context = context;
         framebuffer->desc = desc;
-        framebuffer->hasLoadStoreOps = hasFramebufferLoadStoreOps(desc);
+        framebuffer->hasAttachmentOps = hasFramebufferLoadStoreOps(desc) || hasFramebufferColorResolves(desc);
         auto createAttachmentView = [&](const FramebufferAttachment& attachment, bool depth) -> NativeView {
             auto* texture = cast<Texture>(attachment.texture, context.get());
             auto range = attachment.subresources;
+            if (texture && attachment.resolveTexture)
+                range = framebufferResolveRange(range, texture->desc);
             if (!texture || !texture->desc.isRenderTarget ||
                 textureDimension(texture->desc.dimension) != WGPUTextureDimension_2D ||
                 range.baseMipLevel >= texture->desc.mipLevels || range.baseArraySlice >= texture->desc.arraySize ||
@@ -625,9 +660,29 @@ namespace nvrhi::webgpu
             auto view = createAttachmentView(attachment, false);
             if (!view)
                 return nullptr;
+            const auto format = attachment.format == Format::UNKNOWN ? attachment.texture->getDesc().format : attachment.format;
             framebuffer->colorViews.push_back(std::move(view));
-            framebuffer->info.colorFormats.push_back(attachment.format == Format::UNKNOWN
-                ? attachment.texture->getDesc().format : attachment.format);
+            framebuffer->info.colorFormats.push_back(format);
+
+            auto& resolveView = framebuffer->resolveViews.emplace_back();
+            if (attachment.resolveTexture)
+            {
+                auto* source = cast<Texture>(attachment.texture, context.get());
+                auto* target = cast<Texture>(attachment.resolveTexture, context.get());
+                if (!target || convertFormat(source->desc.format) != convertFormat(target->desc.format) ||
+                    !supportsColorResolve(*context, convertFormat(format)))
+                {
+                    context->error("Unsupported WebGPU framebuffer color resolve texture or format");
+                    return nullptr;
+                }
+
+                const auto range = framebufferResolveRange(attachment.resolveSubresources, target->desc);
+                resolveView = target->createView(Format::UNKNOWN, range, TextureDimension::Texture2D,
+                    WGPUTextureAspect_All, WGPUTextureUsage_RenderAttachment);
+                if (!resolveView)
+                    return nullptr;
+                framebuffer->textures.emplace_back(target);
+            }
         }
         if (desc.depthAttachment.valid())
         {

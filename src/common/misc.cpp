@@ -20,7 +20,8 @@
 * DEALINGS IN THE SOFTWARE.
 */
 
-#include <nvrhi/nvrhi.h>
+#include "framebuffer.h"
+
 #include <nvrhi/utils.h>
 #include <cmath>
 
@@ -190,8 +191,14 @@ namespace nvrhi
 
         for (const auto& attachment : desc.colorAttachments)
         {
-            setTextureState(attachment.texture, attachment.subresources,
-                ResourceStates::RenderTarget);
+            const auto sourceRange = attachment.resolveTexture
+                ? framebufferResolveRange(attachment.subresources, attachment.texture->getDesc()) : attachment.subresources;
+            setTextureState(attachment.texture, sourceRange, ResourceStates::RenderTarget);
+            if (attachment.resolveTexture)
+            {
+                setTextureState(attachment.resolveTexture, framebufferResolveRange(attachment.resolveSubresources, attachment.resolveTexture->getDesc()),
+                    ResourceStates::RenderTarget);
+            }
         }
 
         if (desc.depthAttachment.valid())

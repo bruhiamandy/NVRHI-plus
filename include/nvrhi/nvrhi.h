@@ -65,7 +65,7 @@ namespace nvrhi
 {
     // Version of the public API provided by NVRHI.
     // Increment this when any changes to the API are made.
-    static constexpr uint32_t c_HeaderVersion = 29;
+    static constexpr uint32_t c_HeaderVersion = 30;
 
     // Verifies that the version of the implementation matches the version of the header.
     // Returns true if they match. Use this when initializing apps using NVRHI as a shared library.
@@ -153,6 +153,7 @@ namespace nvrhi
 
     enum class GraphicsAPI : uint8_t
     {
+        D3D11 = 0,
         D3D12 = 1,
         VULKAN = 2
     };
@@ -388,11 +389,13 @@ namespace nvrhi
     {
         None                = 0,
 
+        // D3D11: adds D3D11_RESOURCE_MISC_SHARED
         // D3D12: adds D3D12_HEAP_FLAG_SHARED
         // Vulkan: adds vk::ExternalMemoryImageCreateInfo and vk::ExportMemoryAllocateInfo/vk::ExternalMemoryBufferCreateInfo
         Shared              = 0x01,
 
-        // 0x02 is reserved.
+        // D3D11: adds D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX and D3D11_RESOURCE_MISC_SHARED_NTHANDLE
+        Shared_NTHandle     = 0x02,
 
         // D3D12: adds D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER and D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER
         // Vulkan: ignored
@@ -3167,7 +3170,7 @@ namespace nvrhi
     {
         ComputeQueue,
         ConservativeRasterization,
-        ConstantBufferRanges [[deprecated("Always supported; remove this feature query.")]],
+        ConstantBufferRanges,
         CopyQueue,
         DeferredCommandLists [[deprecated("Always supported; remove this feature query.")]],
         FastGeometryShader,
@@ -3826,6 +3829,7 @@ namespace nvrhi
         
         virtual SamplerHandle createSampler(const SamplerDesc& d) = 0;
 
+        // D3D11 creates the native input layout at graphics pipeline creation using its vertex shader.
         virtual InputLayoutHandle createInputLayout(const VertexAttributeDesc* d, uint32_t attributeCount) = 0;
         
         // Event queries

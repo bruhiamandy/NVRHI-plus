@@ -8,9 +8,16 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#if TEST_D3D11
+#include <nvrhi/d3d11.h>
+#include <d3d11sdklayers.h>
+#include <d3dcompiler.h>
+#endif
 #if TEST_D3D12
 #include <nvrhi/d3d12.h>
 #include <d3d12sdklayers.h>
+#endif
+#if TEST_D3D11 || TEST_D3D12
 #include <wrl/client.h>
 #endif
 #if TEST_VULKAN
@@ -166,11 +173,19 @@ static void runQueries(nvrhi::IDevice* device)
     check(requirements.size == 123 && requirements.alignment == 456, "unsupported resource preserves output");
     std::printf("Default and non-memory resource: unavailable, preserved=(%" PRIu64 ",%" PRIu64 ")\n",
         requirements.size, requirements.alignment);
+    const bool memoryRequirementsSupported = device->getGraphicsAPI() != nvrhi::GraphicsAPI::D3D11;
     for (uint64_t size : {1024ull, 131072ull})
     {
         auto buffer = device->createBuffer(nvrhi::BufferDesc().setByteSize(size));
         check(buffer != nullptr, "create buffer");
         nvrhi::IResource* base = buffer;
+        if (!memoryRequirementsSupported)
+        {
+            check(!base->queryMemoryRequirements(requirements), "D3D11 buffer requirements are unavailable");
+            check(requirements.size == 123 && requirements.alignment == 456, "D3D11 buffer query preserves output");
+            continue;
+        }
+
         check(base->queryMemoryRequirements(requirements), "buffer query via IResource dispatch");
         auto legacy = device->getBufferMemoryRequirements(buffer);
         check(requirements.size >= size && requirements.size == legacy.size &&
@@ -179,6 +194,7 @@ static void runQueries(nvrhi::IDevice* device)
             size, requirements.size, requirements.alignment, legacy.size, legacy.alignment);
     }
 
+    if (memoryRequirementsSupported)
     {
         auto buffer = device->createBuffer(nvrhi::BufferDesc().setByteSize(131072).setIsVirtual(true));
         check(buffer && buffer->queryMemoryRequirements(requirements), "unbound virtual buffer query");
@@ -189,6 +205,13 @@ static void runQueries(nvrhi::IDevice* device)
         check(buffer->queryMemoryRequirements(requirements) && requirements.size == unbound.size &&
             requirements.alignment == unbound.alignment, "binding preserves virtual buffer requirements");
         std::printf("Virtual buffer: unbound and bound requirements match\n");
+    }
+    else
+    {
+        auto texture = device->createTexture(nvrhi::TextureDesc().setWidth(4).setHeight(4).setFormat(nvrhi::Format::RGBA8_UNORM));
+        check(texture && !texture->queryMemoryRequirements(requirements), "D3D11 texture requirements are unavailable");
+        check(requirements.size == 123 && requirements.alignment == 456, "D3D11 texture query preserves output");
+        check(!device->queryFeatureSupport(nvrhi::Feature::VirtualResources), "D3D11 reports no virtual resources");
     }
 
     if (device->getGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN)
@@ -291,6 +314,121 @@ static void runQueries(nvrhi::IDevice* device)
     }
 }
 
+#if TEST_D3D11
+struct D3D11OverlapProbe
+{
+    unsigned begins = 0;
+    unsigned ends = 0;
+    bool available = true;
+};
+
+static nvrhi::ShaderHandle compileD3D11Shader(nvrhi::IDevice* device, nvrhi::ShaderType type,
+    const char* source, const char* target)
+{
+    Microsoft::WRL::ComPtr<ID3DBlob> bytecode;
+    Microsoft::WRL::ComPtr<ID3DBlob> errors;
+    if (FAILED(D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target,
+        0, 0, &bytecode, &errors)))
+        throw std::runtime_error(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "compile DXBC shader");
+
+    auto shader = device->createShader(nvrhi::ShaderDesc().setShaderType(type),
+        bytecode->GetBufferPointer(), bytecode->GetBufferSize());
+    check(shader != nullptr, "create DXBC shader");
+    return shader;
+}
+
+static void runD3D11Work(nvrhi::IDevice* device, D3D11OverlapProbe* overlap)
+{
+    auto bufferDesc = nvrhi::BufferDesc().setByteSize(16).setCanHaveRawViews(true).setCanHaveUAVs(true);
+    auto first = device->createBuffer(bufferDesc);
+    auto second = device->createBuffer(bufferDesc);
+    auto readback = device->createBuffer(nvrhi::BufferDesc().setByteSize(16).setCpuAccess(nvrhi::CpuAccessMode::Read));
+    auto uploadList = device->createCommandList();
+    auto computeList = device->createCommandList();
+    auto event = device->createEventQuery();
+    auto timer = device->createTimerQuery();
+    check(first && second && readback && uploadList && computeList && event && timer, "create D3D11 work resources");
+    check(uploadList != computeList, "separate D3D11 recording contexts");
+
+    auto compute = compileD3D11Shader(device, nvrhi::ShaderType::Compute,
+        "RWByteAddressBuffer dst : register(u0);"
+        "[numthreads(1,1,1)] void main() { dst.Store(0, dst.Load(0) + 1); }", "cs_5_0");
+    auto copy = compileD3D11Shader(device, nvrhi::ShaderType::Compute,
+        "ByteAddressBuffer src : register(t0); RWByteAddressBuffer dst : register(u0);"
+        "[numthreads(1,1,1)] void main() { dst.Store(4, src.Load(0) + 1); }", "cs_5_0");
+    const auto writeItem = nvrhi::BindingLayoutItem::RawBuffer_UAV(0);
+    auto writerLayout = device->createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::Compute).addItem(writeItem));
+    auto copyLayout = device->createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::Compute)
+        .addItem(writeItem).addItem(nvrhi::BindingLayoutItem::RawBuffer_SRV(0)));
+    check(writerLayout && copyLayout, "create D3D11 UAV and SRV layouts");
+    auto firstWriter = device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::RawBuffer_UAV(0, first)), writerLayout);
+    auto secondWriter = device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::RawBuffer_UAV(0, second)), writerLayout);
+    auto copySet = device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::RawBuffer_UAV(0, first))
+        .addItem(nvrhi::BindingSetItem::RawBuffer_SRV(0, second)), copyLayout);
+    auto writerPipeline = device->createComputePipeline(nvrhi::ComputePipelineDesc().setComputeShader(compute).addBindingLayout(writerLayout));
+    auto copyPipeline = device->createComputePipeline(nvrhi::ComputePipelineDesc().setComputeShader(copy).addBindingLayout(copyLayout));
+    check(firstWriter && secondWriter && copySet && writerPipeline && copyPipeline, "create D3D11 compute pipelines and bindings");
+
+    auto vertexShader = compileD3D11Shader(device, nvrhi::ShaderType::Vertex,
+        "float4 main(float2 p : POSITION) : SV_Position { return float4(p, 0, 1); }", "vs_5_0");
+    const auto attribute = nvrhi::VertexAttributeDesc().setName("POSITION").setFormat(nvrhi::Format::RG32_FLOAT).setElementStride(8);
+    auto layout = device->createInputLayout(&attribute, 1);
+    auto graphics = device->createGraphicsPipeline(nvrhi::GraphicsPipelineDesc().setInputLayout(layout).setVertexShader(vertexShader),
+        nvrhi::FramebufferInfo());
+    check(graphics != nullptr, "create native D3D11 input layout at pipeline creation");
+
+    uploadList->open();
+    computeList->open();
+    const uint32_t firstData[] = {7, 0, 0, 0};
+    const uint32_t secondData[] = {23, 0, 0, 0};
+    const uint32_t offsetData = 41;
+    uploadList->writeBuffer(first, firstData, sizeof(firstData));
+    uploadList->writeBuffer(second, secondData, sizeof(secondData));
+    uploadList->writeBuffer(first, &offsetData, sizeof(offsetData), 8);
+    uploadList->close();
+
+    computeList->beginTimerQuery(timer);
+    computeList->setComputeState(nvrhi::ComputeState().setPipeline(writerPipeline).addBindingSet(firstWriter));
+    computeList->dispatch(1);
+    computeList->setComputeState(nvrhi::ComputeState().setPipeline(writerPipeline).addBindingSet(secondWriter));
+    computeList->dispatch(1);
+    if (overlap)
+        check(overlap->begins == 1 && overlap->ends == 0, "attempt overlap for independent D3D11 UAV work");
+    computeList->dispatch(1);
+    if (overlap)
+        check(overlap->ends == unsigned(overlap->available), "WAW dependency ends active D3D11 UAV overlap");
+    computeList->setComputeState(nvrhi::ComputeState().setPipeline(copyPipeline).addBindingSet(copySet));
+    computeList->dispatch(1);
+    computeList->setEnableUavBarriersForBuffer(first, false);
+    computeList->setComputeState(nvrhi::ComputeState().setPipeline(writerPipeline).addBindingSet(firstWriter));
+    computeList->dispatch(1);
+    computeList->dispatch(0);
+    if (overlap && overlap->available)
+        check(overlap->begins == 2 && overlap->ends == 1, "allow explicitly unordered D3D11 UAV work");
+    computeList->commitBarriers();
+    if (overlap)
+        check(overlap->begins == (overlap->available ? 2u : 1u) &&
+            overlap->ends == (overlap->available ? 2u : 0u), "close only successful overlap scopes");
+    computeList->endTimerQuery(timer);
+    computeList->copyBuffer(readback, 0, first, 0, sizeof(firstData));
+    computeList->close();
+
+    check(!device->pollEventQuery(event), "unissued D3D11 event is incomplete");
+    nvrhi::ICommandList* pending[] = {uploadList, computeList};
+    check(device->executeCommandLists(pending, std::size(pending)) != 0, "submit D3D11 lists in caller order");
+    device->setEventQuery(event, nvrhi::CommandQueue::Graphics);
+    device->waitEventQuery(event);
+    check(device->pollEventQuery(event) && device->pollTimerQuery(timer), "D3D11 event and timer complete");
+    check(device->getTimerQueryTime(timer) >= 0.f, "D3D11 timer returns elapsed seconds");
+    const auto* data = static_cast<const uint32_t*>(device->mapBuffer(readback, nvrhi::CpuAccessMode::Read));
+    check(data != nullptr, "map D3D11 readback");
+    const bool dataMatches = data[0] == 9 && data[1] == 26 && data[2] == offsetData && data[3] == 0;
+    device->unmapBuffer(readback);
+    check(dataMatches, "D3D11 deferred uploads and dependent UAV/SRV readback");
+    std::printf("D3D11 deferred lists: offset upload, UAV/SRV ordering, readback and native queries verified\n");
+}
+#endif
+
 #if TEST_VALIDATION
 static void runValidationChecks(nvrhi::IDevice* device, Messages& messages)
 {
@@ -366,9 +504,80 @@ int main(int argc, char** argv)
 {
     try
     {
-        check(argc == 2, "specify d3d12 or vulkan");
+        check(argc == 2, "specify d3d11, d3d12 or vulkan");
         const std::string backend = argv[1];
         Messages messages;
+#if TEST_D3D11
+        if (backend == "d3d11")
+        {
+            Microsoft::WRL::ComPtr<ID3D11Device> native;
+            Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+            HRESULT result = E_FAIL;
+            for (auto driver : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
+            {
+                for (UINT flags : {UINT(D3D11_CREATE_DEVICE_DEBUG), 0u})
+                {
+                    result = D3D11CreateDevice(nullptr, driver, nullptr, flags, nullptr, 0,
+                        D3D11_SDK_VERSION, &native, nullptr, &context);
+                    if (SUCCEEDED(result))
+                    {
+                        std::printf("D3D11 device: %s, native debug layer %s\n",
+                            driver == D3D_DRIVER_TYPE_HARDWARE ? "hardware" : "WARP", flags ? "enabled" : "unavailable");
+                        break;
+                    }
+                }
+                if (SUCCEEDED(result))
+                    break;
+            }
+            check(SUCCEEDED(result), "D3D11 hardware or WARP device");
+
+            nvrhi::d3d11::DeviceDesc desc;
+            desc.context = context.Get();
+            desc.messageCallback = &messages;
+            auto device = nvrhi::d3d11::createDevice(desc);
+            runDevice(device, messages);
+            runD3D11Work(device, nullptr);
+
+            for (bool available : {true, false})
+            {
+                D3D11OverlapProbe overlap;
+                overlap.available = available;
+                desc.uavOverlap.userData = &overlap;
+                desc.uavOverlap.begin = [](void* userData, ID3D11DeviceContext* deferredContext)
+                {
+                    check(deferredContext->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED, "D3D11 overlap uses deferred context");
+                    auto& probe = *static_cast<D3D11OverlapProbe*>(userData);
+                    ++probe.begins;
+                    return probe.available;
+                };
+                desc.uavOverlap.end = [](void* userData, ID3D11DeviceContext*)
+                {
+                    ++static_cast<D3D11OverlapProbe*>(userData)->ends;
+                };
+                auto hookDevice = nvrhi::d3d11::createDevice(desc);
+                check(hookDevice != nullptr, "create D3D11 device with overlap hooks");
+                runD3D11Work(hookDevice, &overlap);
+            }
+            check(messages.errors == 0, "no D3D11 backend errors");
+
+            Microsoft::WRL::ComPtr<ID3D11InfoQueue> infoQueue;
+            if (SUCCEEDED(native.As(&infoQueue)))
+            {
+                for (UINT64 i = 0; i < infoQueue->GetNumStoredMessages(); ++i)
+                {
+                    SIZE_T size = 0;
+                    check(SUCCEEDED(infoQueue->GetMessage(i, nullptr, &size)), "D3D11 message size");
+                    std::vector<uint8_t> storage(size);
+                    auto message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
+                    check(SUCCEEDED(infoQueue->GetMessage(i, message, &size)), "D3D11 message");
+                    if (message->Severity == D3D11_MESSAGE_SEVERITY_ERROR ||
+                        message->Severity == D3D11_MESSAGE_SEVERITY_CORRUPTION)
+                        throw std::runtime_error(message->pDescription);
+                }
+            }
+        }
+        else
+#endif
 #if TEST_D3D12
         if (backend == "d3d12")
         {

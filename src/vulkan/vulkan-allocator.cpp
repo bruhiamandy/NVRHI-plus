@@ -71,9 +71,12 @@ namespace nvrhi::vulkan
 
         // allocate memory
         const vk::MemoryPropertyFlags memProperties = vk::MemoryPropertyFlagBits::eDeviceLocal;
+        const vk::MemoryPropertyFlags preferredProperties = texture->desc.isTransientAttachment
+            ? vk::MemoryPropertyFlagBits::eLazilyAllocated : vk::MemoryPropertyFlags();
         const bool enableDeviceAddress = false;
         const bool enableMemoryExport = (texture->desc.sharedResourceFlags & SharedResourceFlags::Shared) != 0;
-        const vk::Result res = allocateMemory(texture, memRequirements, memProperties, enableDeviceAddress, enableMemoryExport, texture->image, nullptr);
+        const vk::Result res = allocateMemory(texture, memRequirements, memProperties, enableDeviceAddress, enableMemoryExport,
+            texture->image, nullptr, preferredProperties);
         CHECK_VK_RETURN(res)
 
         m_Context.device.bindImageMemory(texture->image, texture->memory, 0);
@@ -92,7 +95,8 @@ namespace nvrhi::vulkan
                                                 bool enableDeviceAddress,
                                                 bool enableExportMemory,
                                                 VkImage dedicatedImage,
-                                                VkBuffer dedicatedBuffer) const
+                                                VkBuffer dedicatedBuffer,
+                                                vk::MemoryPropertyFlags preferredFlags) const
     {
         res->managed = true;
 
@@ -100,12 +104,17 @@ namespace nvrhi::vulkan
         vk::PhysicalDeviceMemoryProperties memProperties;
         m_Context.physicalDevice.getMemoryProperties(&memProperties);
 
-        uint32_t memTypeIndex;
-        for(memTypeIndex = 0; memTypeIndex < memProperties.memoryTypeCount; memTypeIndex++)
+        uint32_t memTypeIndex = memProperties.memoryTypeCount;
+        for (uint32_t index = 0; index < memProperties.memoryTypeCount; ++index)
         {
-            if ((memRequirements.memoryTypeBits & (1 << memTypeIndex)) &&
-                ((memProperties.memoryTypes[memTypeIndex].propertyFlags & memPropertyFlags) == memPropertyFlags))
+            const auto flags = memProperties.memoryTypes[index].propertyFlags;
+            if (!(memRequirements.memoryTypeBits & (1u << index)) || (flags & memPropertyFlags) != memPropertyFlags)
+                continue;
+            if (memTypeIndex == memProperties.memoryTypeCount)
+                memTypeIndex = index;
+            if ((flags & preferredFlags) == preferredFlags)
             {
+                memTypeIndex = index;
                 break;
             }
         }

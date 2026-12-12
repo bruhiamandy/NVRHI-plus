@@ -65,7 +65,7 @@ namespace nvrhi
 {
     // Version of the public API provided by NVRHI.
     // Increment this when any changes to the API are made.
-    static constexpr uint32_t c_HeaderVersion = 33;
+    static constexpr uint32_t c_HeaderVersion = 34;
 
     // Verifies that the version of the implementation matches the version of the header.
     // Returns true if they match. Use this when initializing apps using NVRHI as a shared library.
@@ -528,6 +528,11 @@ namespace nvrhi
         // on command list close.
         bool keepInitialState = false;
 
+        // Requires Feature::TransientAttachments and an attachment-only texture descriptor.
+        // Set isRenderTarget and disable isShaderResource. Bind as a writable framebuffer attachment
+        // with Clear and Discard. A multisample transient color attachment may resolve to a persistent target.
+        bool isTransientAttachment = false;
+
         constexpr TextureDesc& setWidth(uint32_t value) { width = value; return *this; }
         constexpr TextureDesc& setHeight(uint32_t value) { height = value; return *this; }
         constexpr TextureDesc& setDepth(uint32_t value) { depth = value; return *this; }
@@ -540,6 +545,8 @@ namespace nvrhi
         constexpr TextureDesc& setDimension(TextureDimension value) { dimension = value; return *this; }
                   TextureDesc& setDebugName(const std::string& value) { debugName = value; return *this; }
         constexpr TextureDesc& setIsRenderTarget(bool value) { isRenderTarget = value; return *this; }
+        constexpr TextureDesc& setIsShaderResource(bool value) { isShaderResource = value; return *this; }
+        constexpr TextureDesc& setIsTransientAttachment(bool value) { isTransientAttachment = value; return *this; }
         constexpr TextureDesc& setIsUAV(bool value) { isUAV = value; return *this; }
         constexpr TextureDesc& setIsTypeless(bool value) { isTypeless = value; return *this; }
         constexpr TextureDesc& setIsVirtual(bool value) { isVirtual = value; return *this; }
@@ -1385,6 +1392,7 @@ namespace nvrhi
         // The first pass after selecting this framebuffer uses loadOp. Implicit pass breaks reload
         // the attachment when rendering resumes with the same framebuffer. Selecting a different
         // framebuffer, calling clearState(), or starting a new command list recording resets the load op.
+        // Transient attachments clear at the start of every native pass.
         // storeOp applies at the end of every native pass, including implicit breaks.
         // Contents must be treated as undefined after a pass with storeOp = Discard.
         // Depth/stencil operations apply to both aspects, and read-only attachments require Load and Store.
@@ -3243,6 +3251,7 @@ namespace nvrhi
         EnhancedBarriers, // DX12 only feature
         FramebufferLoadStoreOps,
         FramebufferColorResolve,
+        TransientAttachments,
     };
 
     enum class MessageSeverity : uint8_t

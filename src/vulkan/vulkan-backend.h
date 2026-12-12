@@ -341,7 +341,8 @@ namespace nvrhi::vulkan
             bool enableDeviceAddress = false,
             bool enableExportMemory = false,
             VkImage dedicatedImage = nullptr,
-            VkBuffer dedicatedBuffer = nullptr) const;
+            VkBuffer dedicatedBuffer = nullptr,
+            vk::MemoryPropertyFlags preferredFlags = {}) const;
         void freeMemory(MemoryResource* res) const;
 
     private:
@@ -460,6 +461,7 @@ namespace nvrhi::vulkan
         ~Texture() override;
         const TextureDesc& getDesc() const override { return desc; }
         bool isFromContext(const VulkanContext& context) const { return &m_Context == &context; }
+        ResourceStates getAttachmentState() const;
         bool queryMemoryRequirements(MemoryRequirements&) override { utils::NotSupported(); return false; }
         Object getNativeObject(ObjectType objectType) override;
         Object getNativeView(ObjectType objectType, Format format, TextureSubresourceSet subresources, TextureDimension dimension, bool isReadOnlyDSV = false,

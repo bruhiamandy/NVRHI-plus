@@ -75,6 +75,12 @@ namespace nvrhi::d3d11
 
     TextureHandle Device::createTexture(const TextureDesc& d, CpuAccessMode cpuAccess) const
     {
+        if (d.isTransientAttachment)
+        {
+            m_Context.error("Transient textures are unavailable on D3D11");
+            return nullptr;
+        }
+
         if (d.isVirtual || d.isShadingRateSurface || (d.sharedResourceFlags & SharedResourceFlags::Shared_CrossAdapter) != 0)
         {
             m_Context.error("D3D11 does not support virtual, shading-rate or cross-adapter textures.");
@@ -260,6 +266,12 @@ namespace nvrhi::d3d11
 
     nvrhi::TextureHandle Device::createHandleForNativeTexture(ObjectType objectType, Object _texture, const TextureDesc& desc)
     {
+        if (desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures are unavailable on D3D11");
+            return nullptr;
+        }
+
         if (!_texture.pointer)
             return nullptr;
 

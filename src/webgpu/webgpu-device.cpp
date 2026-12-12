@@ -27,7 +27,7 @@ namespace nvrhi::webgpu
 
         bool validTextureShape(const TextureDesc& desc)
         {
-            if (desc.width == 0 || desc.height == 0 || desc.depth == 0 || desc.arraySize == 0 ||
+            if (desc.isTransientAttachment || desc.width == 0 || desc.height == 0 || desc.depth == 0 || desc.arraySize == 0 ||
                 desc.mipLevels == 0 || desc.mipLevels > 32 || desc.sampleQuality != 0)
                 return false;
             switch (desc.dimension)

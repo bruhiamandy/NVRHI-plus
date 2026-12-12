@@ -442,6 +442,12 @@ namespace nvrhi::vulkan
 
     void Device::updateTextureTileMappings(ITexture* texture, const TextureTilesMapping* tileMappings, uint32_t numTileMappings, CommandQueue executionQueue)
     {
+        if (texture->getDesc().isTransientAttachment)
+        {
+            m_Context.error("Transient textures cannot be tiled");
+            return;
+        }
+
         Queue& queue = *m_Queues[uint32_t(executionQueue)];
 
         queue.updateTextureTileMappings(texture, tileMappings, numTileMappings);

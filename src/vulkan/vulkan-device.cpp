@@ -493,6 +493,7 @@ namespace nvrhi::vulkan
             return m_Context.extensions.KHR_acceleration_structure;
         case Feature::FramebufferLoadStoreOps:
         case Feature::FramebufferColorResolve:
+        case Feature::TransientAttachments:
             return true;
         case Feature::RayTracingPipeline:
             return m_Context.extensions.KHR_ray_tracing_pipeline;

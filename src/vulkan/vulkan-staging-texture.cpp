@@ -110,6 +110,12 @@ namespace nvrhi::vulkan
 
     StagingTextureHandle Device::createStagingTexture(const TextureDesc& desc, CpuAccessMode cpuAccess)
     {
+        if (desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures cannot be staging textures");
+            return nullptr;
+        }
+
         assert(cpuAccess != CpuAccessMode::None);
 
         StagingTexture *tex = new StagingTexture();
@@ -171,6 +177,11 @@ namespace nvrhi::vulkan
     {
         Texture* src = checked_cast<Texture*>(_src);
         StagingTexture* dst = checked_cast<StagingTexture*>(_dst);
+        if (src->desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures cannot be copied to staging textures");
+            return;
+        }
 
         TextureSlice const resolvedSrcSlice = srcSlice.resolve(src->desc);
         TextureSlice const resolvedDstSlice = dstSlice.resolve(dst->desc);
@@ -228,6 +239,11 @@ namespace nvrhi::vulkan
     {
         StagingTexture* src = checked_cast<StagingTexture*>(_src);
         Texture* dst = checked_cast<Texture*>(_dst);
+        if (dst->desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures cannot be copied from staging textures");
+            return;
+        }
 
         TextureSlice const resolvedSrcSlice = srcSlice.resolve(src->desc);
         TextureSlice const resolvedDstSlice = dstSlice.resolve(dst->desc);

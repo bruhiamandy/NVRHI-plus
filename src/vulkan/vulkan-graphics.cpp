@@ -71,11 +71,34 @@ namespace nvrhi::vulkan
         return value;
     }
 
+    static bool isTransientAttachment(const FramebufferAttachment& attachment)
+    {
+        return attachment.texture && attachment.texture->getDesc().isTransientAttachment;
+    }
+
+    static bool validTransientAttachment(const FramebufferAttachment& attachment, bool depthStencil)
+    {
+        if (!isTransientAttachment(attachment))
+            return true;
+
+        const auto& format = getFormatInfo(attachment.texture->getDesc().format);
+        return (format.hasDepth || format.hasStencil) == depthStencil && !attachment.isReadOnly &&
+            attachment.loadOp == AttachmentLoadOp::Clear && attachment.storeOp == AttachmentStoreOp::Discard;
+    }
+
     FramebufferHandle Device::createFramebuffer(const FramebufferDesc& desc)
     {
         if (const char* error = validateFramebufferLoadStoreOps(desc))
         {
             m_Context.error(error);
+            return nullptr;
+        }
+
+        if (isTransientAttachment(desc.shadingRateAttachment) || !validTransientAttachment(desc.depthAttachment, true) ||
+            std::any_of(desc.colorAttachments.begin(), desc.colorAttachments.end(),
+                [](const FramebufferAttachment& attachment) { return !validTransientAttachment(attachment, false); }))
+        {
+            m_Context.error("Transient textures require a writable color or depth/stencil attachment with Clear and Discard");
             return nullptr;
         }
 
@@ -594,10 +617,16 @@ namespace nvrhi::vulkan
         auto stencilAttachment = framebuffer->stencilAttachment;
         if (m_LastRenderFramebuffer == framebuffer && framebuffer->hasAttachmentOps)
         {
-            for (auto& attachment : colorAttachments)
-                attachment.loadOp = vk::AttachmentLoadOp::eLoad;
-            depthAttachment.loadOp = vk::AttachmentLoadOp::eLoad;
-            stencilAttachment.loadOp = vk::AttachmentLoadOp::eLoad;
+            for (size_t i = 0; i < colorAttachments.size(); ++i)
+            {
+                if (!isTransientAttachment(framebuffer->desc.colorAttachments[i]))
+                    colorAttachments[i].loadOp = vk::AttachmentLoadOp::eLoad;
+            }
+            if (!isTransientAttachment(framebuffer->desc.depthAttachment))
+            {
+                depthAttachment.loadOp = vk::AttachmentLoadOp::eLoad;
+                stencilAttachment.loadOp = vk::AttachmentLoadOp::eLoad;
+            }
 
             if (m_EnableAutomaticBarriers)
             {

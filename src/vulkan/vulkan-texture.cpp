@@ -103,8 +103,8 @@ namespace nvrhi::vulkan
     {
         const FormatInfo& formatInfo = getFormatInfo(d.format);
         
-        vk::ImageUsageFlags ret = vk::ImageUsageFlagBits::eTransferSrc |
-                                  vk::ImageUsageFlagBits::eTransferDst;
+        vk::ImageUsageFlags ret = d.isTransientAttachment ? vk::ImageUsageFlagBits::eTransientAttachment :
+            vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
         
         if (d.isShaderResource)
             ret |= vk::ImageUsageFlagBits::eSampled;
@@ -350,11 +350,30 @@ namespace nvrhi::vulkan
 
     TextureHandle Device::createTexture(const TextureDesc& desc)
     {
-        Texture *texture = new Texture(m_Context, m_Allocator);
-        assert(texture);
-        fillTextureInfo(texture, desc);
+        if (desc.isTransientAttachment &&
+            (!desc.isRenderTarget || desc.isShaderResource || desc.isUAV || desc.isShadingRateSurface ||
+                desc.isVirtual || desc.isTiled || desc.sharedResourceFlags != SharedResourceFlags::None ||
+                desc.format == Format::UNKNOWN || desc.format >= Format::COUNT || getFormatInfo(desc.format).blockSize != 1))
+        {
+            m_Context.error("Transient textures require a renderable color or depth/stencil format and attachment-only usage");
+            return nullptr;
+        }
+
+        auto texture = RefCountPtr<Texture>::Create(new Texture(m_Context, m_Allocator));
+        fillTextureInfo(texture.Get(), desc);
+
+        if (desc.isTransientAttachment && desc.keepInitialState && desc.initialState != texture->getAttachmentState())
+        {
+            m_Context.error("Transient textures with keepInitialState require RenderTarget or DepthWrite for the attachment format");
+            return nullptr;
+        }
 
         vk::Result res = m_Context.device.createImage(&texture->imageInfo, m_Context.allocationCallbacks, &texture->image);
+        if (desc.isTransientAttachment && res != vk::Result::eSuccess)
+        {
+            m_Context.error("Failed to create a Vulkan transient texture: " + vk::to_string(res));
+            return nullptr;
+        }
         ASSERT_VK_OK(res);
         CHECK_VK_FAIL(res)
 
@@ -362,7 +381,12 @@ namespace nvrhi::vulkan
 
         if (!desc.isVirtual && !desc.isTiled)
         {
-            res = m_Allocator.allocateTextureMemory(texture);
+            res = m_Allocator.allocateTextureMemory(texture.Get());
+            if (desc.isTransientAttachment && res != vk::Result::eSuccess)
+            {
+                m_Context.error("Failed to allocate memory for a Vulkan transient texture: " + vk::to_string(res));
+                return nullptr;
+            }
             ASSERT_VK_OK(res);
             CHECK_VK_FAIL(res)
 
@@ -378,7 +402,12 @@ namespace nvrhi::vulkan
             m_Context.nameVKObject(texture->memory, vk::ObjectType::eDeviceMemory, vk::DebugReportObjectTypeEXT::eDeviceMemory, desc.debugName.c_str());
         }
 
-        return TextureHandle::Create(texture);
+        return texture;
+    }
+
+    ResourceStates Texture::getAttachmentState() const
+    {
+        return (imageInfo.usage & vk::ImageUsageFlagBits::eDepthStencilAttachment) ? ResourceStates::DepthWrite : ResourceStates::RenderTarget;
     }
 
     MemoryRequirements Device::getTextureMemoryRequirements(ITexture* _texture)
@@ -417,6 +446,11 @@ namespace nvrhi::vulkan
     {
         Texture* dst = checked_cast<Texture*>(_dst);
         Texture* src = checked_cast<Texture*>(_src);
+        if (src->desc.isTransientAttachment || dst->desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures cannot be copied");
+            return;
+        }
 
         auto resolvedDstSlice = dstSlice.resolve(dst->desc);
         auto resolvedSrcSlice = srcSlice.resolve(src->desc);
@@ -495,9 +529,13 @@ namespace nvrhi::vulkan
 
     void CommandList::writeTexture(ITexture* _dest, uint32_t arraySlice, uint32_t mipLevel, const void* data, size_t rowPitch, size_t depthPitch)
     {
-        endRenderPass();
-
         Texture* dest = checked_cast<Texture*>(_dest);
+        if (dest->desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures cannot be written outside a render pass");
+            return;
+        }
+        endRenderPass();
 
         TextureDesc desc = dest->getDesc();
 
@@ -565,10 +603,14 @@ namespace nvrhi::vulkan
 
     void CommandList::resolveTexture(ITexture* _dest, const TextureSubresourceSet& dstSubresources, ITexture* _src, const TextureSubresourceSet& srcSubresources)
     {
-        endRenderPass();
-
         Texture* dest = checked_cast<Texture*>(_dest);
         Texture* src = checked_cast<Texture*>(_src);
+        if (src->desc.isTransientAttachment || dest->desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures can only resolve as sources through a framebuffer");
+            return;
+        }
+        endRenderPass();
 
         TextureSubresourceSet dstSR = dstSubresources.resolve(dest->desc, false);
         TextureSubresourceSet srcSR = srcSubresources.resolve(src->desc, false);
@@ -608,10 +650,14 @@ namespace nvrhi::vulkan
 
     void CommandList::clearTexture(ITexture* _texture, TextureSubresourceSet subresources, const vk::ClearColorValue& clearValue)
     {
-        endRenderPass();
-
         Texture* texture = checked_cast<Texture*>(_texture);
         assert(texture);
+        if (texture->desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures must be cleared through a framebuffer");
+            return;
+        }
+        endRenderPass();
         assert(m_CurrentCmdBuf);
         
         subresources = subresources.resolve(texture->desc, false);
@@ -646,15 +692,20 @@ namespace nvrhi::vulkan
 
     void CommandList::clearDepthStencilTexture(ITexture* _texture, TextureSubresourceSet subresources, bool clearDepth, float depth, bool clearStencil, uint8_t stencil)
     {
-        endRenderPass();
-
         if (!clearDepth && !clearStencil)
         {
+            endRenderPass();
             return;
         }
 
         Texture* texture = checked_cast<Texture*>(_texture);
         assert(texture);
+        if (texture->desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures must be cleared through a framebuffer");
+            return;
+        }
+        endRenderPass();
         assert(m_CurrentCmdBuf);
         
         subresources = subresources.resolve(texture->desc, false);
@@ -804,6 +855,12 @@ namespace nvrhi::vulkan
 
     TextureHandle Device::createHandleForNativeTexture(ObjectType objectType, Object _texture, const TextureDesc& desc)
     {
+        if (desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures cannot wrap native textures");
+            return nullptr;
+        }
+
         if (_texture.integer == 0)
             return nullptr;
 

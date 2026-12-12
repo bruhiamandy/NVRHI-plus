@@ -235,6 +235,17 @@ static void runQueries(nvrhi::IDevice* device)
         std::printf("Vulkan volatile/imported buffer: multiversion requirements match\n");
     }
 
+    if (device->queryFeatureSupport(nvrhi::Feature::TransientAttachments))
+    {
+        auto texture = device->createTexture(nvrhi::TextureDesc().setWidth(4).setHeight(4).setFormat(nvrhi::Format::RGBA8_UNORM)
+            .setIsRenderTarget(true).setIsShaderResource(false).setIsTransientAttachment(true));
+        check(texture && device->getTextureMemoryRequirements(texture).size > 0, "allocate Vulkan transient attachment");
+        auto framebuffer = device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(
+            nvrhi::FramebufferAttachment().setTexture(texture).setClearColor(nvrhi::Color(0, 0, 0, 1))
+                .setStoreOp(nvrhi::AttachmentStoreOp::Discard)));
+        check(framebuffer != nullptr, "bind transient attachment with clear and discard");
+    }
+
 #if TEST_D3D12
     if (device->getGraphicsAPI() == nvrhi::GraphicsAPI::D3D12)
         runD3D12BufferQueries(device);

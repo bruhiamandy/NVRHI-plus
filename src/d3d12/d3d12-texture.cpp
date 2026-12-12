@@ -311,6 +311,12 @@ namespace nvrhi::d3d12
 
     TextureHandle Device::createTexture(const TextureDesc & d)
     {
+        if (d.isTransientAttachment)
+        {
+            m_Context.error("Transient textures are unavailable on D3D12");
+            return nullptr;
+        }
+
         D3D12_RESOURCE_DESC1 rd = convertTextureDesc(d);
         D3D12_HEAP_PROPERTIES heapProps = {};
         D3D12_HEAP_FLAGS heapFlags = D3D12_HEAP_FLAG_NONE;
@@ -514,6 +520,12 @@ namespace nvrhi::d3d12
     
     TextureHandle Device::createHandleForNativeTexture(ObjectType objectType, Object _texture, const TextureDesc& desc)
     {
+        if (desc.isTransientAttachment)
+        {
+            m_Context.error("Transient textures are unavailable on D3D12");
+            return nullptr;
+        }
+
         if (_texture.pointer == nullptr)
             return nullptr;
 
@@ -576,6 +588,12 @@ namespace nvrhi::d3d12
 
     StagingTextureHandle Device::createStagingTexture(const TextureDesc& d, CpuAccessMode cpuAccess)
     {
+        if (d.isTransientAttachment)
+        {
+            m_Context.error("Transient textures are unavailable on D3D12");
+            return nullptr;
+        }
+
         assert(cpuAccess != CpuAccessMode::None);
 
         StagingTexture *ret = new StagingTexture();

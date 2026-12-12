@@ -306,6 +306,11 @@ namespace nvrhi::vulkan
     void CommandList::beginTrackingTextureState(ITexture* _texture, TextureSubresourceSet subresources, ResourceStates stateBits)
     {
         Texture* texture = checked_cast<Texture*>(_texture);
+        if (texture->desc.isTransientAttachment && stateBits != ResourceStates::Common && stateBits != texture->getAttachmentState())
+        {
+            m_Context.error("Invalid initial state for a Vulkan transient texture");
+            return;
+        }
 
         m_StateTracker.beginTrackingTextureState(texture, subresources, stateBits);
     }
@@ -320,6 +325,11 @@ namespace nvrhi::vulkan
     void CommandList::setTextureState(ITexture* _texture, TextureSubresourceSet subresources, ResourceStates stateBits)
     {
         Texture* texture = checked_cast<Texture*>(_texture);
+        if (texture->desc.isTransientAttachment && stateBits != texture->getAttachmentState())
+        {
+            m_Context.error("Transient textures can only transition to their writable attachment state");
+            return;
+        }
 
         m_StateTracker.requireTextureState(texture, subresources, stateBits);
 
@@ -354,6 +364,11 @@ namespace nvrhi::vulkan
     void CommandList::setPermanentTextureState(ITexture* _texture, ResourceStates stateBits)
     {
         Texture* texture = checked_cast<Texture*>(_texture);
+        if (texture->desc.isTransientAttachment && stateBits != texture->getAttachmentState())
+        {
+            m_Context.error("Transient textures only support a writable attachment state");
+            return;
+        }
 
         m_StateTracker.setPermanentTextureState(texture, AllSubresources, stateBits);
 

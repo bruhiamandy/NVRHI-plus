@@ -57,6 +57,8 @@ namespace nvrhi
 
             const auto& source = attachment.texture->getDesc();
             const auto& dest = attachment.resolveTexture->getDesc();
+            if (dest.isTransientAttachment)
+                return "Framebuffer color resolve destinations must be persistent textures";
             const auto format = attachment.format == Format::UNKNOWN ? source.format : attachment.format;
             if (!source.isRenderTarget || !dest.isRenderTarget || source.sampleCount <= 1 || dest.sampleCount != 1)
                 return "Framebuffer color resolves require a multisample render target and a single-sample render target";

@@ -313,8 +313,20 @@ namespace nvrhi::vulkan
             return Texture::TextureSubresourceViewType::AllAspects;
     }
 
+    static bool isTransientTextureBinding(const BindingSetItem& binding)
+    {
+        return (binding.type == ResourceType::Texture_SRV || binding.type == ResourceType::Texture_UAV) &&
+            binding.resourceHandle && checked_cast<ITexture*>(binding.resourceHandle)->getDesc().isTransientAttachment;
+    }
+
     BindingSetHandle Device::createBindingSet(const BindingSetDesc& desc, IBindingLayout* _layout)
     {
+        if (std::any_of(desc.bindings.begin(), desc.bindings.end(), isTransientTextureBinding))
+        {
+            m_Context.error("Transient textures cannot be bound as sampled or storage textures");
+            return nullptr;
+        }
+
         BindingLayout* layout = checked_cast<BindingLayout*>(_layout);
 
         BindingSet *ret = new BindingSet(m_Context);
@@ -744,6 +756,12 @@ namespace nvrhi::vulkan
 
         if (binding.slot >= descriptorTable->capacity)
             return false;
+
+        if (isTransientTextureBinding(binding))
+        {
+            m_Context.error("Transient textures cannot be bound as sampled or storage textures");
+            return false;
+        }
 
         if (binding.type == ResourceType::None)
         {

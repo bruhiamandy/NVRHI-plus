@@ -295,6 +295,7 @@ namespace nvrhi::webgpu
         void drawIndirect(uint32_t offset, uint32_t count) override;
         void drawIndexedIndirect(uint32_t offset, uint32_t count) override;
         void drawIndexedIndirectCount(uint32_t paramOffset, uint32_t countOffset, uint32_t maxCount) override;
+        void drawIndirectCount(uint32_t paramOffset, uint32_t countOffset, uint32_t maxCount) override;
         void setComputeState(const ComputeState& state) override;
         void dispatch(uint32_t x, uint32_t y, uint32_t z) override;
         void dispatchIndirect(uint32_t offset) override;
@@ -368,6 +369,7 @@ namespace nvrhi::webgpu
         void copyStaging(IStagingTexture* staging, const TextureSlice& stagingSlice, ITexture* texture,
             const TextureSlice& textureSlice, CpuAccessMode direction);
         void drawIndirectInternal(uint32_t offset, uint32_t count, bool indexed);
+        void drawIndirectCountInternal(uint32_t paramOffset, uint32_t countOffset, uint32_t maxCount, bool indexed);
 
         DeviceHandle device;
         CommandListParameters desc;

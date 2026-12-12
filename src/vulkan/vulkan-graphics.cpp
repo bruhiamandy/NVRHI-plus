@@ -891,4 +891,29 @@ namespace nvrhi::vulkan
         );
     }
 
+    void CommandList::drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount)
+    {
+        if (!m_Context.drawIndirectCountEnabled)
+        {
+            m_Context.error("Non-indexed indirect draw count requires the Vulkan drawIndirectCount feature");
+            return;
+        }
+        if (maxDrawCount == 0)
+            return;
+        if (maxDrawCount > m_Context.physicalDeviceProperties.limits.maxDrawIndirectCount)
+        {
+            m_Context.error("Maximum draw count exceeds the Vulkan maxDrawIndirectCount limit");
+            return;
+        }
+
+        assert(m_CurrentCmdBuf);
+        auto* params = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectParams);
+        auto* count = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectCountBuffer);
+        assert(params && count);
+
+        updateGraphicsVolatileBuffers();
+        m_CurrentCmdBuf->cmdBuf.drawIndirectCount(params->buffer, paramOffsetBytes, count->buffer, countOffsetBytes,
+            maxDrawCount, sizeof(DrawIndirectArguments));
+    }
+
 } // namespace nvrhi::vulkan

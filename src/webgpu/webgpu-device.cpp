@@ -666,6 +666,8 @@ namespace nvrhi::webgpu
         case Feature::FramebufferLoadStoreOps:
         case Feature::FramebufferColorResolve:
             return true;
+        case Feature::DrawIndirectCount:
+            return context->hasFeature(WGPUFeatureName(WGPUNativeFeature_MultiDrawIndirectCount));
         case Feature::ConservativeRasterization:
             return context->hasFeature(WGPUFeatureName(WGPUNativeFeature_ConservativeRasterization));
         default:

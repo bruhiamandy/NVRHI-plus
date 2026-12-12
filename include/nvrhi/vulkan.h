@@ -115,6 +115,9 @@ namespace nvrhi::vulkan
         // Optional data from getPipelineCacheData. Keep the bytes valid through createDevice.
         const void* pipelineCacheData = nullptr;
         size_t pipelineCacheDataSize = 0;
+
+        // Declare the enabled VkPhysicalDeviceVulkan12Features::drawIndirectCount feature.
+        bool drawIndirectCountSupported = false;
     };
 
     NVRHI_API DeviceHandle createDevice(const DeviceDesc& desc);

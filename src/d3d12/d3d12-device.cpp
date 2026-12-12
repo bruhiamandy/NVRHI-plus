@@ -949,6 +949,8 @@ namespace nvrhi::d3d12
 #endif
         case Feature::EnhancedBarriers:
             return m_EnhancedBarriersSupported;
+        case Feature::DrawIndirectCount:
+            return true;
         default:
             return false;
         }

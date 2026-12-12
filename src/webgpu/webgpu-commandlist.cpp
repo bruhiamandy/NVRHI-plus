@@ -508,24 +508,40 @@ namespace nvrhi::webgpu
 
     void CommandList::drawIndexedIndirectCount(uint32_t paramOffset, uint32_t countOffset, uint32_t maxCount)
     {
+        drawIndirectCountInternal(paramOffset, countOffset, maxCount, true);
+    }
+
+    void CommandList::drawIndirectCount(uint32_t paramOffset, uint32_t countOffset, uint32_t maxCount)
+    {
+        if (maxCount != 0)
+            drawIndirectCountInternal(paramOffset, countOffset, maxCount, false);
+    }
+
+    void CommandList::drawIndirectCountInternal(uint32_t paramOffset, uint32_t countOffset, uint32_t maxCount, bool indexed)
+    {
         if (!context->hasFeature(WGPUFeatureName(WGPUNativeFeature_MultiDrawIndirectCount)))
         {
-            unsupported("drawIndexedIndirectCount without the native MultiDrawIndirectCount feature");
+            unsupported("GPU indirect draw counts without the native MultiDrawIndirectCount feature");
             return;
         }
         const auto* buffer = static_cast<Buffer*>(graphics.indirectParams);
         const auto* count = static_cast<Buffer*>(graphics.indirectCountBuffer);
-        if (!validIndirectRange(buffer, paramOffset, uint64_t(maxCount) * sizeof(DrawIndexedIndirectArguments)) ||
+        const size_t stride = indexed ? sizeof(DrawIndexedIndirectArguments) : sizeof(DrawIndirectArguments);
+        if (!validIndirectRange(buffer, paramOffset, uint64_t(maxCount) * stride) ||
             !validIndirectRange(count, countOffset, sizeof(uint32_t)))
         {
             context->error("WebGPU indirect draw parameters or draw count are missing or out of range");
             return;
         }
-        if (beginRender(true))
+        if (beginRender(indexed))
         {
-            record("draw indexed indirect count", [&] {
-                wgpuRenderPassEncoderMultiDrawIndexedIndirectCount(renderPass.get(), buffer->native.get(), paramOffset,
-                    count->native.get(), countOffset, maxCount);
+            record("draw indirect count", [&] {
+                if (indexed)
+                    wgpuRenderPassEncoderMultiDrawIndexedIndirectCount(renderPass.get(), buffer->native.get(), paramOffset,
+                        count->native.get(), countOffset, maxCount);
+                else
+                    wgpuRenderPassEncoderMultiDrawIndirectCount(renderPass.get(), buffer->native.get(), paramOffset,
+                        count->native.get(), countOffset, maxCount);
             });
         }
     }

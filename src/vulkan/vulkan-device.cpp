@@ -134,6 +134,7 @@ namespace nvrhi::vulkan
             (!vulkan14 && m_Context.extensions.KHR_buffer_device_address);
         m_Context.synchronization2QueueSubmission = desc.synchronization2Enabled && desc.apiVersion >= VK_API_VERSION_1_3;
         m_Context.deviceBufferMemoryRequirements = desc.maintenance4Enabled && desc.apiVersion >= VK_API_VERSION_1_3;
+        m_Context.drawIndirectCountEnabled = desc.drawIndirectCountSupported && desc.apiVersion >= VK_API_VERSION_1_2;
         m_Context.rayTracingPipelineFlags2 = m_Context.extensions.NV_ray_tracing_linear_swept_spheres &&
             (!vulkan14 || desc.maintenance5Enabled);
 
@@ -495,6 +496,8 @@ namespace nvrhi::vulkan
         case Feature::FramebufferColorResolve:
         case Feature::TransientAttachments:
             return true;
+        case Feature::DrawIndirectCount:
+            return m_Context.drawIndirectCountEnabled;
         case Feature::RayTracingPipeline:
             return m_Context.extensions.KHR_ray_tracing_pipeline;
         case Feature::RayTracingOpacityMicromap:

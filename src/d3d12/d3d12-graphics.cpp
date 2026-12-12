@@ -624,6 +624,20 @@ namespace nvrhi::d3d12
         );
     }
 
+    void CommandList::drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount)
+    {
+        if (maxDrawCount == 0)
+            return;
+
+        auto* params = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectParams);
+        auto* count = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectCountBuffer);
+        assert(params && count);
+
+        updateGraphicsVolatileBuffers();
+        m_ActiveCommandList->commandList->ExecuteIndirect(m_Context.drawIndirectSignature, maxDrawCount, params->resource,
+            paramOffsetBytes, count->resource, countOffsetBytes);
+    }
+
     DX12_ViewportState convertViewportState(const RasterState& rasterState, const FramebufferInfoEx& framebufferInfo, const ViewportState& vpState)
     {
         DX12_ViewportState ret;

@@ -187,6 +187,7 @@ namespace nvrhi::vulkan
         bool synchronization2QueueSubmission = false;
         bool deviceBufferMemoryRequirements = false;
         bool rayTracingPipelineFlags2 = false;
+        bool drawIndirectCountEnabled = false;
         bool logBufferLifetime = false;
         bool descriptorBindingUniformBufferUpdateAfterBind = false;
 #ifdef NVRHI_WITH_RTXMU
@@ -1300,6 +1301,7 @@ namespace nvrhi::vulkan
         void drawIndirect(uint32_t offsetBytes, uint32_t drawCount) override;
         void drawIndexedIndirect(uint32_t offsetBytes, uint32_t drawCount) override;
         void drawIndexedIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount) override;
+        void drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount) override;
 
         void setComputeState(const ComputeState& state) override;
         void dispatch(uint32_t groupsX, uint32_t groupsY = 1, uint32_t groupsZ = 1) override;

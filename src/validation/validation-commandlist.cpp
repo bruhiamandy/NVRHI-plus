@@ -771,6 +771,40 @@ namespace nvrhi::validation
         m_CommandList->drawIndexedIndirectCount(paramOffsetBytes, countOffsetBytes, maxDrawCount);
     }
 
+    void CommandListWrapper::drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount)
+    {
+        if (!requireOpenState() || !requireType(CommandQueue::Graphics, "drawIndirectCount"))
+            return;
+
+        if (!m_Device->queryFeatureSupport(Feature::DrawIndirectCount))
+        {
+            error("Non-indexed indirect draw count is unavailable on this device");
+            return;
+        }
+        if (maxDrawCount == 0)
+            return;
+        if (!m_GraphicsStateSet)
+        {
+            error("Graphics state is not set before a drawIndirectCount call");
+            return;
+        }
+
+        const auto validRange = [](const IBuffer* buffer, uint32_t offset, uint64_t size) {
+            if (!buffer)
+                return false;
+            const auto& desc = buffer->getDesc();
+            return desc.isDrawIndirectArgs && offset % 4 == 0 && offset <= desc.byteSize && size <= desc.byteSize - offset;
+        };
+        if (!validRange(m_CurrentGraphicsState.indirectParams, paramOffsetBytes, uint64_t(maxDrawCount) * sizeof(DrawIndirectArguments)) ||
+            !validRange(m_CurrentGraphicsState.indirectCountBuffer, countOffsetBytes, sizeof(uint32_t)))
+        {
+            error("drawIndirectCount requires valid, four-byte-aligned indirect argument and count buffer ranges");
+            return;
+        }
+        if (validatePushConstants("graphics", "setGraphicsState"))
+            m_CommandList->drawIndirectCount(paramOffsetBytes, countOffsetBytes, maxDrawCount);
+    }
+
     void CommandListWrapper::setComputeState(const ComputeState& state)
     {
         if (!requireOpenState())

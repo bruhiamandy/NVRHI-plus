@@ -65,7 +65,7 @@ namespace nvrhi
 {
     // Version of the public API provided by NVRHI.
     // Increment this when any changes to the API are made.
-    static constexpr uint32_t c_HeaderVersion = 34;
+    static constexpr uint32_t c_HeaderVersion = 35;
 
     // Verifies that the version of the implementation matches the version of the header.
     // Returns true if they match. Use this when initializing apps using NVRHI as a shared library.
@@ -3252,6 +3252,7 @@ namespace nvrhi
         FramebufferLoadStoreOps,
         FramebufferColorResolve,
         TransientAttachments,
+        DrawIndirectCount,
     };
 
     enum class MessageSeverity : uint8_t
@@ -3829,6 +3830,11 @@ namespace nvrhi
         // Returns the owning device, does NOT call AddRef on it.
         virtual IDevice* getDevice() = 0;
 
+        // Draws non-indexed primitives using tightly packed DrawIndirectArguments from GraphicsState::indirectParams.
+        // Reads a uint32_t count from GraphicsState::indirectCountBuffer and caps it at maxDrawCount.
+        // Both offsets must be four-byte aligned. Requires Feature::DrawIndirectCount.
+        virtual void drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount);
+
         // Returns the CommandListParameters structure that was used to create the command list. 
         virtual const CommandListParameters& getDesc() = 0;
 
@@ -3984,6 +3990,14 @@ namespace nvrhi
             return executeCommandLists(&commandList, 1, executionQueue);
         }
     };
+
+    inline void ICommandList::drawIndirectCount(uint32_t, uint32_t, uint32_t)
+    {
+        IDevice* device = getDevice();
+        IMessageCallback* callback = device ? device->getMessageCallback() : nullptr;
+        if (callback)
+            callback->message(MessageSeverity::Error, "Non-indexed indirect draw count is unavailable on this device");
+    }
 
     typedef RefCountPtr<IDevice> DeviceHandle;
 

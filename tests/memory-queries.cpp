@@ -24,6 +24,7 @@
 #if TEST_WEBGPU
 #include <nvrhi/webgpu.h>
 #include <webgpu/webgpu.h>
+#include <webgpu/wgpu.h>
 #endif
 #if TEST_VULKAN
 #define VK_NO_PROTOTYPES
@@ -578,6 +579,16 @@ static void runWebGpuWork(nvrhi::IDevice* device, bool attachmentOps = false)
     auto event = device->createEventQuery();
     check(graphics && commands && event, "create WebGPU draw and submission objects");
 
+    const bool indirectCount = device->queryFeatureSupport(nvrhi::Feature::DrawIndirectCount);
+    nvrhi::BufferHandle drawArguments;
+    nvrhi::BufferHandle drawCount;
+    if (indirectCount)
+    {
+        drawArguments = device->createBuffer(nvrhi::BufferDesc().setByteSize(sizeof(nvrhi::DrawIndirectArguments)).setIsDrawIndirectArgs(true));
+        drawCount = device->createBuffer(nvrhi::BufferDesc().setByteSize(sizeof(uint32_t)).setIsDrawIndirectArgs(true));
+        check(drawArguments && drawCount, "create WebGPU GPU-counted draw buffers");
+    }
+
     commands->open();
     commands->writeBuffer(buffer, &input, sizeof(input));
     commands->setComputeState(nvrhi::ComputeState().setPipeline(compute).addBindingSet(set));
@@ -587,16 +598,29 @@ static void runWebGpuWork(nvrhi::IDevice* device, bool attachmentOps = false)
     uint32_t initialPixels[16];
     std::fill(std::begin(initialPixels), std::end(initialPixels), attachmentOps ? 0xffff0000 : green);
     commands->writeTexture(color, 0, 0, initialPixels, 16);
-    commands->setGraphicsState(nvrhi::GraphicsState().setPipeline(graphics).setFramebuffer(framebuffer)
-        .setViewport(nvrhi::ViewportState().addViewport(nvrhi::Viewport(4.f, 4.f)).addScissorRect(nvrhi::Rect(2, 2))));
-    commands->draw(nvrhi::DrawArguments().setVertexCount(3));
+    if (indirectCount)
+    {
+        const auto args = nvrhi::DrawIndirectArguments().setVertexCount(3).setInstanceCount(1);
+        const uint32_t count = 1;
+        commands->writeBuffer(drawArguments, &args, sizeof(args));
+        commands->writeBuffer(drawCount, &count, sizeof(count));
+    }
+    auto graphicsState = nvrhi::GraphicsState().setPipeline(graphics).setFramebuffer(framebuffer)
+        .setIndirectParams(drawArguments).setIndirectCountBuffer(drawCount);
+    const auto draw = [&](nvrhi::Rect scissor) {
+        graphicsState.setViewport(nvrhi::ViewportState().addViewport(nvrhi::Viewport(4.f, 4.f)).addScissorRect(scissor));
+        commands->setGraphicsState(graphicsState);
+        if (indirectCount)
+            commands->drawIndirectCount(0, 0, 1);
+        else
+            commands->draw(nvrhi::DrawArguments().setVertexCount(3));
+    };
+    draw(nvrhi::Rect(2, 2));
     const nvrhi::TextureSlice slice;
     if (attachmentOps)
     {
         commands->copyTexture(staging, slice, color, slice);
-        commands->setGraphicsState(nvrhi::GraphicsState().setPipeline(graphics).setFramebuffer(framebuffer)
-            .setViewport(nvrhi::ViewportState().addViewport(nvrhi::Viewport(4.f, 4.f)).addScissorRect(nvrhi::Rect(2, 4, 0, 2))));
-        commands->draw(nvrhi::DrawArguments().setVertexCount(3));
+        draw(nvrhi::Rect(2, 4, 0, 2));
     }
     commands->copyTexture(staging, slice, color, slice);
     commands->close();
@@ -642,6 +666,8 @@ static void runWebGpuWork(nvrhi::IDevice* device, bool attachmentOps = false)
         device->unmapStagingTexture(staging);
         device->runGarbageCollection();
     }
+    if (indirectCount)
+        std::puts("WebGPU GPU-counted non-indexed draw verified");
 }
 
 static void runWebGpuBackend(Messages& messages)
@@ -668,6 +694,12 @@ static void runWebGpuBackend(Messages& messages)
             *static_cast<WGPUDevice*>(context) = result;
     };
     WGPUDeviceDescriptor deviceDesc = WGPU_DEVICE_DESCRIPTOR_INIT;
+    const WGPUFeatureName drawCountFeature = WGPUFeatureName(WGPUNativeFeature_MultiDrawIndirectCount);
+    if (wgpuAdapterHasFeature(adapter, drawCountFeature))
+    {
+        deviceDesc.requiredFeatureCount = 1;
+        deviceDesc.requiredFeatures = &drawCountFeature;
+    }
     deviceDesc.uncapturedErrorCallbackInfo.userdata1 = &messages;
     deviceDesc.uncapturedErrorCallbackInfo.callback = [](const WGPUDevice*, WGPUErrorType, WGPUStringView message, void* context, void*) {
         const auto text = message.data
@@ -795,6 +827,7 @@ int main(int argc, char** argv)
                 desc.enableEnhancedBarriers = enhancedBarriers;
                 std::printf("D3D12 requested enhanced barriers: %s\n", enhancedBarriers ? "on" : "off");
                 auto device = nvrhi::d3d12::createDevice(desc);
+                check(device && device->queryFeatureSupport(nvrhi::Feature::DrawIndirectCount), "D3D12 indirect draw count feature");
                 runDevice(device, messages);
             }
             Microsoft::WRL::ComPtr<ID3D12InfoQueue> infoQueue;
@@ -934,6 +967,7 @@ int main(int argc, char** argv)
             features12.pNext = &features13;
             features12.timelineSemaphore = VK_TRUE;
             features12.bufferDeviceAddress = supported12.bufferDeviceAddress;
+            features12.drawIndirectCount = supported12.drawIndirectCount;
             VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
             deviceInfo.pNext = &features12;
             deviceInfo.queueCreateInfoCount = 1;
@@ -956,6 +990,7 @@ int main(int argc, char** argv)
             desc.synchronization2Enabled = features13.synchronization2 != VK_FALSE;
             desc.maintenance4Enabled = features13.maintenance4 != VK_FALSE;
             desc.maintenance5Enabled = features14.maintenance5 != VK_FALSE;
+            desc.drawIndirectCountSupported = features12.drawIndirectCount != VK_FALSE;
             desc.graphicsQueueIndex = int(family);
             vkGetDeviceQueue(native, family, 0, &desc.graphicsQueue);
             desc.errorCB = &messages;
@@ -965,6 +1000,8 @@ int main(int argc, char** argv)
             std::vector<uint8_t> pipelineCacheData;
             {
                 auto device = nvrhi::vulkan::createDevice(desc);
+                check(device && device->queryFeatureSupport(nvrhi::Feature::DrawIndirectCount) == desc.drawIndirectCountSupported,
+                    "Vulkan indirect draw count follows enabled core feature");
                 runDevice(device, messages);
                 runVulkanSubmission(device, native, vkGetDeviceProcAddr, desc.bufferDeviceAddressSupported);
                 check(device->getPipelineCacheData(pipelineCacheData) &&
@@ -988,6 +1025,7 @@ int main(int argc, char** argv)
                 desc.bufferDeviceAddressSupported = false;
                 desc.synchronization2Enabled = false;
                 desc.maintenance4Enabled = false;
+                desc.drawIndirectCountSupported = false;
                 desc.numDeviceExtensions = extensionsWithoutCalibration;
                 desc.pipelineCacheData = pipelineCacheData.data();
                 desc.pipelineCacheDataSize = pipelineCacheData.size();

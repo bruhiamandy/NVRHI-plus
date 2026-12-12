@@ -23,6 +23,7 @@
 #include "d3d11-backend.h"
 
 #include <nvrhi/common/misc.h>
+#include "../common/framebuffer.h"
 #include <nvrhi/utils.h>
 #include <sstream>
 #include <iomanip>
@@ -32,6 +33,12 @@ namespace nvrhi::d3d11
 
     FramebufferHandle Device::createFramebuffer(const FramebufferDesc& desc)
     {
+        if (hasFramebufferLoadStoreOps(desc))
+        {
+            m_Context.error("Framebuffer load/store operations are unavailable on D3D11");
+            return nullptr;
+        }
+
         Framebuffer *ret = new Framebuffer();
         ret->desc = desc;
         ret->framebufferInfo = FramebufferInfoEx(desc);

@@ -514,7 +514,7 @@ static nvrhi::ShaderHandle createWgslShader(nvrhi::IDevice* device, nvrhi::Shade
     return shader;
 }
 
-static void runWebGpuWork(nvrhi::IDevice* device)
+static void runWebGpuWork(nvrhi::IDevice* device, bool attachmentOps = false)
 {
     const uint32_t input = 37;
     auto buffer = device->createBuffer(nvrhi::BufferDesc().setByteSize(sizeof(input))
@@ -539,7 +539,13 @@ static void runWebGpuWork(nvrhi::IDevice* device)
     auto color = device->createTexture(colorDesc);
     auto staging = device->createStagingTexture(colorDesc, nvrhi::CpuAccessMode::Read);
     check(color && staging, "create WebGPU render target and staging texture");
-    auto framebuffer = device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(color));
+    auto attachment = nvrhi::FramebufferAttachment().setTexture(color);
+    if (attachmentOps)
+    {
+        check(device->queryFeatureSupport(nvrhi::Feature::FramebufferLoadStoreOps), "WebGPU attachment load/store capability");
+        attachment.setClearColor(nvrhi::Color(0.f, 1.f, 0.f, 1.f));
+    }
+    auto framebuffer = device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(attachment));
     check(framebuffer != nullptr, "create WebGPU framebuffer");
     auto vertex = createWgslShader(device, nvrhi::ShaderType::Vertex, R"(
         @vertex fn main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -568,12 +574,19 @@ static void runWebGpuWork(nvrhi::IDevice* device)
     commands->copyBuffer(readback, 0, buffer, 0, sizeof(input));
     const uint32_t green = 0xff00ff00;
     uint32_t initialPixels[16];
-    std::fill(std::begin(initialPixels), std::end(initialPixels), green);
+    std::fill(std::begin(initialPixels), std::end(initialPixels), attachmentOps ? 0xffff0000 : green);
     commands->writeTexture(color, 0, 0, initialPixels, 16);
     commands->setGraphicsState(nvrhi::GraphicsState().setPipeline(graphics).setFramebuffer(framebuffer)
         .setViewport(nvrhi::ViewportState().addViewport(nvrhi::Viewport(4.f, 4.f)).addScissorRect(nvrhi::Rect(2, 2))));
     commands->draw(nvrhi::DrawArguments().setVertexCount(3));
     const nvrhi::TextureSlice slice;
+    if (attachmentOps)
+    {
+        commands->copyTexture(staging, slice, color, slice);
+        commands->setGraphicsState(nvrhi::GraphicsState().setPipeline(graphics).setFramebuffer(framebuffer)
+            .setViewport(nvrhi::ViewportState().addViewport(nvrhi::Viewport(4.f, 4.f)).addScissorRect(nvrhi::Rect(2, 4, 0, 2))));
+        commands->draw(nvrhi::DrawArguments().setVertexCount(3));
+    }
     commands->copyTexture(staging, slice, color, slice);
     commands->close();
     check(device->executeCommandList(commands) != 0, "submit WebGPU command list");
@@ -589,6 +602,9 @@ static void runWebGpuWork(nvrhi::IDevice* device)
     check(pixels && rowPitch >= 16 && std::memcmp(pixels + rowPitch + 4, red, sizeof(red)) == 0 &&
         std::memcmp(pixels + 3 * rowPitch + 12, &green, sizeof(green)) == 0,
         "WebGPU graphics texture readback");
+    if (attachmentOps)
+        check(std::memcmp(pixels + rowPitch + 12, red, sizeof(red)) == 0,
+            "WebGPU preserves the framebuffer across a split without repeating its clear");
     device->unmapStagingTexture(staging);
     device->runGarbageCollection();
 }
@@ -634,7 +650,7 @@ static void runWebGpuBackend(Messages& messages)
         runDevice(device, messages);
         runWebGpuWork(device);
 #if TEST_VALIDATION
-        runWebGpuWork(nvrhi::validation::createValidationLayer(device));
+        runWebGpuWork(nvrhi::validation::createValidationLayer(device), true);
 #endif
     }
     wgpuDeviceRelease(native);

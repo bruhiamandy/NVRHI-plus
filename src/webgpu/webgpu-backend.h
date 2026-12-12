@@ -250,6 +250,7 @@ namespace nvrhi::webgpu
         std::shared_ptr<Context> context;
         FramebufferDesc desc;
         FramebufferInfoEx info;
+        bool hasLoadStoreOps = false;
         std::vector<TextureHandle> textures;
         std::vector<NativeView> colorViews;
         NativeView depthView;
@@ -355,6 +356,7 @@ namespace nvrhi::webgpu
         }
         bool checkOpen() const;
         void endPass();
+        void resetState();
         bool beginRender(bool indexed);
         bool beginCompute();
         bool prepareBindings(const BindingLayoutVector& layouts, const PipelineBindings& pipelineBindings,
@@ -372,6 +374,7 @@ namespace nvrhi::webgpu
         NativeHandle<WGPUCommandBuffer, wgpuCommandBufferRelease> commandBuffer;
         NativeHandle<WGPURenderPassEncoder, wgpuRenderPassEncoderRelease> renderPass;
         NativeHandle<WGPUComputePassEncoder, wgpuComputePassEncoderRelease> computePass;
+        FramebufferHandle lastRenderFramebuffer;
         GraphicsState graphics;
         ComputeState compute;
         std::vector<NativeBindGroup> bindGroups;

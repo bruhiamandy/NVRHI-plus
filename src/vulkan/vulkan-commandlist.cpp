@@ -106,6 +106,7 @@ namespace nvrhi::vulkan
     void CommandList::clearState()
     {
         endRenderPass();
+        m_LastRenderFramebuffer = nullptr;
 
         m_CurrentPipelineLayout = vk::PipelineLayout();
         m_CurrentPushConstantsVisibility = vk::ShaderStageFlagBits();

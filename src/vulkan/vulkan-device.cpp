@@ -491,6 +491,8 @@ namespace nvrhi::vulkan
 #endif
         case Feature::RayTracingAccelStruct:
             return m_Context.extensions.KHR_acceleration_structure;
+        case Feature::FramebufferLoadStoreOps:
+            return true;
         case Feature::RayTracingPipeline:
             return m_Context.extensions.KHR_ray_tracing_pipeline;
         case Feature::RayTracingOpacityMicromap:

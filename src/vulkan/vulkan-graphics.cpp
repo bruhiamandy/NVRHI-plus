@@ -21,6 +21,7 @@
 */
 
 #include "vulkan-backend.h"
+#include "../common/framebuffer.h"
 #include <nvrhi/common/misc.h>
 
 namespace nvrhi::vulkan
@@ -53,11 +54,32 @@ namespace nvrhi::vulkan
         return dimension;
     }
 
+    static vk::ClearColorValue getAttachmentClearColor(const FramebufferAttachment& attachment, Format format)
+    {
+        const auto& color = attachment.clearColor;
+        const auto& info = getFormatInfo(format);
+        vk::ClearColorValue value;
+        if (info.kind != FormatKind::Integer)
+            value.setFloat32({ color.r, color.g, color.b, color.a });
+        else if (info.isSigned)
+            value.setInt32({ int32_t(color.r), int32_t(color.g), int32_t(color.b), int32_t(color.a) });
+        else
+            value.setUint32({ uint32_t(color.r), uint32_t(color.g), uint32_t(color.b), uint32_t(color.a) });
+        return value;
+    }
+
     FramebufferHandle Device::createFramebuffer(const FramebufferDesc& desc)
     {
+        if (const char* error = validateFramebufferLoadStoreOps(desc))
+        {
+            m_Context.error(error);
+            return nullptr;
+        }
+
         Framebuffer *fb = new Framebuffer();
         fb->desc = desc;
         fb->framebufferInfo = FramebufferInfoEx(desc);
+        fb->hasLoadStoreOps = hasFramebufferLoadStoreOps(desc);
 
         for(uint32_t i = 0; i < desc.colorAttachments.size(); i++)
         {
@@ -77,8 +99,10 @@ namespace nvrhi::vulkan
             attachmentInfo = vk::RenderingAttachmentInfo()
                 .setImageView(view.view)
                 .setImageLayout(vk::ImageLayout::eColorAttachmentOptimal)
-                .setLoadOp(vk::AttachmentLoadOp::eLoad)
-                .setStoreOp(vk::AttachmentStoreOp::eStore);
+                .setLoadOp(rt.loadOp == AttachmentLoadOp::Clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad)
+                .setStoreOp(rt.storeOp == AttachmentStoreOp::Discard ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore);
+            if (rt.loadOp == AttachmentLoadOp::Clear)
+                attachmentInfo.clearValue.setColor(getAttachmentClearColor(rt, fb->framebufferInfo.colorFormats[i]));
 
             fb->resources.push_back(rt.texture);
         }
@@ -108,8 +132,10 @@ namespace nvrhi::vulkan
             fb->depthAttachment = vk::RenderingAttachmentInfo()
                 .setImageView(view.view)
                 .setImageLayout(depthLayout)
-                .setLoadOp(vk::AttachmentLoadOp::eLoad)
-                .setStoreOp(vk::AttachmentStoreOp::eStore);
+                .setLoadOp(att.loadOp == AttachmentLoadOp::Clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad)
+                .setStoreOp(att.storeOp == AttachmentStoreOp::Discard ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore);
+            if (att.loadOp == AttachmentLoadOp::Clear)
+                fb->depthAttachment.clearValue.setDepthStencil(vk::ClearDepthStencilValue(att.clearDepth, att.clearStencil));
 
             if (getFormatInfo(texture->desc.format).hasStencil)
                 fb->stencilAttachment = fb->depthAttachment;
@@ -505,21 +531,48 @@ namespace nvrhi::vulkan
         m_CurrentGraphicsState.framebuffer = framebuffer;
         m_CurrentMeshletState.framebuffer = framebuffer;
 
+        auto colorAttachments = framebuffer->colorAttachments;
+        auto depthAttachment = framebuffer->depthAttachment;
+        auto stencilAttachment = framebuffer->stencilAttachment;
+        if (m_LastRenderFramebuffer == framebuffer && framebuffer->hasLoadStoreOps)
+        {
+            for (auto& attachment : colorAttachments)
+                attachment.loadOp = vk::AttachmentLoadOp::eLoad;
+            depthAttachment.loadOp = vk::AttachmentLoadOp::eLoad;
+            stencilAttachment.loadOp = vk::AttachmentLoadOp::eLoad;
+
+            if (m_EnableAutomaticBarriers)
+            {
+                // A split caused by an unrelated barrier leaves attachment layouts unchanged.
+                // Order the previous pass's stores before this pass's attachment accesses.
+                auto stages = vk::PipelineStageFlagBits2::eColorAttachmentOutput |
+                    vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests;
+                auto barrier = vk::MemoryBarrier2()
+                    .setSrcStageMask(stages)
+                    .setSrcAccessMask(vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eDepthStencilAttachmentWrite)
+                    .setDstStageMask(stages)
+                    .setDstAccessMask(vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite |
+                        vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eDepthStencilAttachmentWrite);
+                m_CurrentCmdBuf->cmdBuf.pipelineBarrier2(vk::DependencyInfo().setMemoryBarriers(barrier));
+            }
+        }
+
         vk::RenderingInfo renderingInfo = vk::RenderingInfo()
             .setRenderArea(vk::Rect2D()
                 .setOffset(vk::Offset2D(0, 0))
                 .setExtent(vk::Extent2D(framebuffer->framebufferInfo.width, framebuffer->framebufferInfo.height)))
             .setLayerCount(framebuffer->framebufferInfo.arraySize)
-            .setColorAttachmentCount(uint32_t(framebuffer->colorAttachments.size()))
-            .setPColorAttachments(framebuffer->colorAttachments.data())
-            .setPDepthAttachment(framebuffer->depthAttachment.imageView ? &framebuffer->depthAttachment : nullptr)
-            .setPStencilAttachment(framebuffer->stencilAttachment.imageView ? &framebuffer->stencilAttachment : nullptr);
+            .setColorAttachmentCount(uint32_t(colorAttachments.size()))
+            .setPColorAttachments(colorAttachments.data())
+            .setPDepthAttachment(depthAttachment.imageView ? &depthAttachment : nullptr)
+            .setPStencilAttachment(stencilAttachment.imageView ? &stencilAttachment : nullptr);
 
         if (framebuffer->shadingRateAttachment.imageView)
             renderingInfo.setPNext(&framebuffer->shadingRateAttachment);
         
         m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
         m_CurrentCmdBuf->referencedResources.push_back(framebuffer);
+        m_LastRenderFramebuffer = framebuffer;
     }
 
     void CommandList::endRenderPass()

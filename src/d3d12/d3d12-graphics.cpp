@@ -21,6 +21,7 @@
 */
 
 #include "d3d12-backend.h"
+#include "../common/framebuffer.h"
 
 #include <nvrhi/common/misc.h>
 #include <sstream>
@@ -217,6 +218,12 @@ namespace nvrhi::d3d12
 
     FramebufferHandle Device::createFramebuffer(const FramebufferDesc& desc)
     {
+        if (hasFramebufferLoadStoreOps(desc))
+        {
+            m_Context.error("Framebuffer load/store operations are unavailable on D3D12");
+            return nullptr;
+        }
+
         Framebuffer *fb = new Framebuffer(m_Resources);
         fb->desc = desc;
         fb->framebufferInfo = FramebufferInfoEx(desc);

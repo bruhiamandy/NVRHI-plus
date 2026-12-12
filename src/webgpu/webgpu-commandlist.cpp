@@ -167,6 +167,12 @@ namespace nvrhi::webgpu
 
     void CommandList::clearState()
     {
+        resetState();
+        lastRenderFramebuffer = nullptr;
+    }
+
+    void CommandList::resetState()
+    {
         endPass();
         graphics = {};
         compute = {};
@@ -225,7 +231,7 @@ namespace nvrhi::webgpu
     {
         if (!checkOpen())
             return;
-        clearState();
+        resetState();
         if (recordingFailed)
             return;
 
@@ -316,6 +322,12 @@ namespace nvrhi::webgpu
         graphics = state;
         bindGroups = std::move(groups);
         stateResources = std::move(resources);
+        if (lastRenderFramebuffer.Get() != framebuffer)
+        {
+            lastRenderFramebuffer = nullptr;
+            if (framebuffer->hasLoadStoreOps)
+                beginRender(false);
+        }
     }
 
     bool CommandList::beginRender(bool indexed)
@@ -333,14 +345,18 @@ namespace nvrhi::webgpu
         endPass();
         auto* framebuffer = static_cast<Framebuffer*>(graphics.framebuffer);
         auto* pipeline = static_cast<GraphicsPipeline*>(graphics.pipeline);
+        const bool firstPass = lastRenderFramebuffer.Get() != framebuffer;
         WGPUIndexFormat format = graphics.indexBuffer.buffer ? indexFormat(graphics.indexBuffer.format) : WGPUIndexFormat_Undefined;
         WGPURenderPassColorAttachment colors[c_MaxRenderTargets];
         for (size_t i = 0; i < framebuffer->colorViews.size(); ++i)
         {
+            const auto& attachment = framebuffer->desc.colorAttachments[i];
+            const auto& clear = attachment.clearColor;
             colors[i] = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             colors[i].view = framebuffer->colorViews[i].get();
-            colors[i].loadOp = WGPULoadOp_Load;
-            colors[i].storeOp = WGPUStoreOp_Store;
+            colors[i].loadOp = firstPass && attachment.loadOp == AttachmentLoadOp::Clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
+            colors[i].storeOp = attachment.storeOp == AttachmentStoreOp::Discard ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+            colors[i].clearValue = { clear.r, clear.g, clear.b, clear.a };
         }
 
         WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
@@ -349,19 +365,22 @@ namespace nvrhi::webgpu
         nativeDesc.colorAttachments = colors;
         if (framebuffer->depthView)
         {
-            const bool readOnly = framebuffer->desc.depthAttachment.isReadOnly;
+            const auto& attachment = framebuffer->desc.depthAttachment;
+            const bool readOnly = attachment.isReadOnly;
             const auto& info = getFormatInfo(framebuffer->info.depthFormat);
             depth.view = framebuffer->depthView.get();
             depth.depthReadOnly = readOnly;
             depth.stencilReadOnly = readOnly && info.hasStencil;
             if (!readOnly)
             {
-                depth.depthLoadOp = WGPULoadOp_Load;
-                depth.depthStoreOp = WGPUStoreOp_Store;
+                depth.depthLoadOp = firstPass && attachment.loadOp == AttachmentLoadOp::Clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
+                depth.depthStoreOp = attachment.storeOp == AttachmentStoreOp::Discard ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+                depth.depthClearValue = attachment.clearDepth;
                 if (info.hasStencil)
                 {
-                    depth.stencilLoadOp = WGPULoadOp_Load;
-                    depth.stencilStoreOp = WGPUStoreOp_Store;
+                    depth.stencilLoadOp = depth.depthLoadOp;
+                    depth.stencilStoreOp = depth.depthStoreOp;
+                    depth.stencilClearValue = attachment.clearStencil;
                 }
             }
             nativeDesc.depthStencilAttachment = &depth;
@@ -370,6 +389,7 @@ namespace nvrhi::webgpu
         if (!record("begin render pass", [&] { renderPass.reset(wgpuCommandEncoderBeginRenderPass(encoder.get(), &nativeDesc)); }))
             return false;
 
+        lastRenderFramebuffer = framebuffer;
         auto pass = renderPass.get();
         const auto& bindings = graphicsBindings(*pipeline, format);
         for (const auto& resource : stateResources)
@@ -513,7 +533,7 @@ namespace nvrhi::webgpu
     {
         if (!checkOpen())
             return;
-        clearState();
+        resetState();
         if (recordingFailed)
             return;
 

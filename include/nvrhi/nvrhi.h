@@ -65,7 +65,7 @@ namespace nvrhi
 {
     // Version of the public API provided by NVRHI.
     // Increment this when any changes to the API are made.
-    static constexpr uint32_t c_HeaderVersion = 31;
+    static constexpr uint32_t c_HeaderVersion = 32;
 
     // Verifies that the version of the implementation matches the version of the header.
     // Returns true if they match. Use this when initializing apps using NVRHI as a shared library.
@@ -1362,12 +1362,37 @@ namespace nvrhi
     // Framebuffer
     //////////////////////////////////////////////////////////////////////////
 
+    enum class AttachmentLoadOp : uint8_t
+    {
+        Load,
+        Clear
+    };
+
+    enum class AttachmentStoreOp : uint8_t
+    {
+        Store,
+        Discard
+    };
+
     struct FramebufferAttachment
     {
         ITexture* texture = nullptr;
         TextureSubresourceSet subresources = TextureSubresourceSet(0, 1, 0, 1);
         Format format = Format::UNKNOWN;
         bool isReadOnly = false;
+
+        // Requires Feature::FramebufferLoadStoreOps for operations other than Load and Store.
+        // The first pass after selecting this framebuffer uses loadOp. Implicit pass breaks reload
+        // the attachment when rendering resumes with the same framebuffer. Selecting a different
+        // framebuffer, calling clearState(), or starting a new command list recording resets the load op.
+        // storeOp applies at the end of every native pass, including implicit breaks.
+        // Contents must be treated as undefined after a pass with storeOp = Discard.
+        // Depth/stencil operations apply to both aspects, and read-only attachments require Load and Store.
+        AttachmentLoadOp loadOp = AttachmentLoadOp::Load;
+        AttachmentStoreOp storeOp = AttachmentStoreOp::Store;
+        Color clearColor;
+        float clearDepth = 1.f;
+        uint8_t clearStencil = 0;
         
         constexpr FramebufferAttachment& setTexture(ITexture* t) { texture = t; return *this; }
         constexpr FramebufferAttachment& setSubresources(TextureSubresourceSet value) { subresources = value; return *this; }
@@ -1376,6 +1401,13 @@ namespace nvrhi
         constexpr FramebufferAttachment& setMipLevel(MipLevel level) { subresources.baseMipLevel = level; subresources.numMipLevels = 1; return *this; }
         constexpr FramebufferAttachment& setFormat(Format f) { format = f; return *this; }
         constexpr FramebufferAttachment& setReadOnly(bool ro) { isReadOnly = ro; return *this; }
+        constexpr FramebufferAttachment& setLoadOp(AttachmentLoadOp value) { loadOp = value; return *this; }
+        constexpr FramebufferAttachment& setStoreOp(AttachmentStoreOp value) { storeOp = value; return *this; }
+        constexpr FramebufferAttachment& setClearColor(const Color& value) { clearColor = value; loadOp = AttachmentLoadOp::Clear; return *this; }
+        constexpr FramebufferAttachment& setClearDepthStencil(float depth, uint8_t stencil = 0)
+        {
+            clearDepth = depth; clearStencil = stencil; loadOp = AttachmentLoadOp::Clear; return *this;
+        }
 
         [[nodiscard]] bool valid() const { return texture != nullptr; }
     };
@@ -3196,6 +3228,7 @@ namespace nvrhi
         CooperativeVectorInferencing,
         CooperativeVectorTraining,
         EnhancedBarriers, // DX12 only feature
+        FramebufferLoadStoreOps,
     };
 
     enum class MessageSeverity : uint8_t

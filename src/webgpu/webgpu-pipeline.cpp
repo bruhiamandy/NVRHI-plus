@@ -1,4 +1,5 @@
 #include "webgpu-backend.h"
+#include "../common/framebuffer.h"
 
 #include <cmath>
 
@@ -572,6 +573,12 @@ namespace nvrhi::webgpu
 
     FramebufferHandle Device::createFramebuffer(const FramebufferDesc& desc)
     {
+        if (const char* error = validateFramebufferLoadStoreOps(desc))
+        {
+            context->error(error);
+            return nullptr;
+        }
+
         if ((desc.colorAttachments.empty() && !desc.depthAttachment.valid()) || desc.shadingRateAttachment.valid() ||
             desc.colorAttachments.size() > context->limits.maxColorAttachments)
         {
@@ -582,6 +589,7 @@ namespace nvrhi::webgpu
         auto framebuffer = RefCountPtr<Framebuffer>::Create(new Framebuffer);
         framebuffer->context = context;
         framebuffer->desc = desc;
+        framebuffer->hasLoadStoreOps = hasFramebufferLoadStoreOps(desc);
         auto createAttachmentView = [&](const FramebufferAttachment& attachment, bool depth) -> NativeView {
             auto* texture = cast<Texture>(attachment.texture, context.get());
             auto range = attachment.subresources;

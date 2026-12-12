@@ -745,6 +745,7 @@ namespace nvrhi::vulkan
     public:
         FramebufferDesc desc;
         FramebufferInfoEx framebufferInfo;
+        bool hasLoadStoreOps = false;
         
         static_vector<vk::RenderingAttachmentInfo, c_MaxRenderTargets> colorAttachments;
         vk::RenderingAttachmentInfo depthAttachment{};
@@ -1372,6 +1373,7 @@ namespace nvrhi::vulkan
         vk::PipelineLayout m_CurrentPipelineLayout;
         vk::ShaderStageFlags m_CurrentPushConstantsVisibility;
         GraphicsState m_CurrentGraphicsState{};
+        Framebuffer* m_LastRenderFramebuffer = nullptr;
         ComputeState m_CurrentComputeState{};
         MeshletState m_CurrentMeshletState{};
         rt::State m_CurrentRayTracingState;
